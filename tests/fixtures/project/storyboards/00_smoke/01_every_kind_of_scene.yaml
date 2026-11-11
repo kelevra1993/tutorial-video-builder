@@ -1,6 +1,8 @@
 # Storyboard of the tests of the builder: one scene of every kind and one element of every type of the HTML diagrams,
 # quoting the files of the example repository of the fixtures, so that a change of the builder that breaks a kind of
-# scene shows in the tests. It is the only chapter of the smoke series of the fixture project.
+# scene shows in the tests. It is the only chapter of the smoke series of the fixture project. It also quotes a value
+# of a configuration and a constant of a module ({{config:...}}, {{constant:...}}), highlights a key by its path, and
+# passes the number lint of the reference check: its diagram of made-up values is an example, and its "two" is kept.
 series: smoke
 series_title: "Smoke Test"
 chapter: 1
@@ -25,10 +27,10 @@ scenes:
       comments: false
     highlights:
       - {match: "learning_rate_schedule", sentences: [0]}
-      - {match: "warmup_iterations", sentences: [1]}
+      - {key: Optimization.warmup_iterations, sentences: [1]}
     narration:
       - "The schedule key is highlighted first."
-      - "Then the warmup iterations."
+      - "Then the warmup, {{config:configurations/configuration.yaml#Optimization.warmup_iterations:words}} iterations here."
 
   - kind: code
     title: "A function read by its name"
@@ -40,7 +42,7 @@ scenes:
     highlights:
       - {match: "residual_parity", sentences: [0]}
     narration:
-      - "The parity decides where the pairs close."
+      - "The parity decides where the pairs of {{constant:example_package/convolution_block.py#ConvolutionBlock.PAIR_LAYERS:words}} layers close."
 
   - kind: terminal
     title: "A terminal"
@@ -54,6 +56,8 @@ scenes:
   - kind: html
     page: diagram
     title: "Every element of a diagram"
+    # Made-up values drawing every element, left out of the number lint
+    example: true
     elements:
       - {type: text, position: [40, 30], text: "Elements", font: diagram_heading}
       - {type: box, box: [40, 100, 300, 190], text: "box\nsecond line", highlight: [1]}
@@ -77,6 +81,8 @@ scenes:
   - kind: text_panel
     title: "Columns of text in a larger font"
     font_size: 30
+    # The number of columns, said as it is
+    literal_numbers: [two]
     columns:
       - {heading: "folder", lines: ["experiments/", "└── Weights/"]}
       - {heading: "manifest", lines: ["{\"split\": \"train\"}"], syntax: json}

@@ -8,6 +8,7 @@
 - [Rebuilding The Videos](#rebuilding-the-videos)
 - [Updating The Tutorials](#updating-the-tutorials)
 - [Writing A Chapter](#writing-a-chapter)
+- [Numbers In The Texts](#numbers-in-the-texts)
 - [Scene Reference](#scene-reference)
 - [Diagram Elements](#diagram-elements)
 - [Figure Scripts](#figure-scripts)
@@ -15,6 +16,7 @@
 - [Troubleshooting](#troubleshooting)
 - [Updating The Builder](#updating-the-builder)
 - [Tests](#tests)
+- [Release Notes](#release-notes)
 
 ## Description
 Builder of the narrated tutorial videos of a repository, for engineers new to it. A repository keeps in its `tutorials/`
@@ -125,7 +127,7 @@ tutorials/build_tutorials.sh --series foundations --chapters 3 --previews-only -
 
 The steps of a build, each stopping it on a problem:
 1. **Figures**: the figure scripts of the series named by the storyboards (`figures:` key) run with the repository Python on the CPU, writing their PNG files and `facts.json` (the numbers the narration quotes) into the cache. They come first so that the next step reads the facts of this build: a fact added to a figure script exists only once its figures are made again. `--check-references` and `--skip-figures` make none.
-2. **Reference check**: every storyboard is loaded, which reads every configuration and code excerpt it quotes, checks every highlight pattern and fills every fact, then the file and function of every scene chip, the modules and configurations of the terminal commands and the `references` of the storyboard are looked up. All the problems of all the storyboards are listed at once.
+2. **Reference check**: every storyboard is loaded, which checks its keys, reads every configuration and code excerpt it quotes, checks every highlight pattern and key, reads every `{{config:...}}` and `{{constant:...}}` value and fills every fact, then the file and function of every scene chip, the modules and configurations of the terminal commands and the `references` of the storyboard are looked up, and the texts typed in the storyboard are linted: numbers typed by hand and narration placeholders read with more than two decimals ([Numbers In The Texts](#numbers-in-the-texts)). All the problems of all the storyboards are listed at once.
 3. **Previews**: one settled frame per sentence and contact sheets, in `<cache>/previews/<number>_<series>/<storyboard>/`, with a layout check: captions longer than three lines, texts of HTML scenes out of their card or overlapping.
 4. **Chapter videos**: first, every chapter of the series built must have a video, made now or kept in `<cache>/chapter_videos/<number>_<series>/`, else the build stops naming the missing chapters; then for every chapter built, the narration of every sentence (read from the cache when its spoken text, voice and pace did not change), the frames, the MP4 file, the SubRip subtitles and the record of the chapter (`<output_name>.json`), in `<cache>/chapter_videos/<number>_<series>/`.
 5. **Narration check**: the audio of every chapter video transcribed by faster-whisper and compared with the script, word by word.
@@ -155,8 +157,8 @@ sentences and their times):
 
 ## Updating The Tutorials
 Every two to four weeks, or after a change of the code they show:
-1. `tutorials/build_tutorials.sh --check-references`: every key, function, file and command the storyboards quote that no longer exists is listed. Update the storyboards (their excerpts follow the files by themselves, only renamed keys and functions need an edit).
-2. Search the storyboards and the documentation for the values a commit changed (defaults, probabilities, counts, removed settings, new sections): the reference check finds renamed things, not a sentence whose value is no longer true.
+1. `tutorials/build_tutorials.sh --check-references`: every key, function, file, command and placeholder value the storyboards quote that no longer exists is listed, with every number typed by hand. Update the storyboards (their excerpts, key highlights and `{{config:...}}` and `{{constant:...}}` values follow the files by themselves, only renamed keys and functions need an edit).
+2. Search the storyboards and the documentation for the values a commit changed (defaults, probabilities, counts, removed settings, new sections): a value quoted by a placeholder follows its file, but the reference check does not find a sentence whose meaning is no longer true, nor a number kept in `literal_numbers` or in an `example` scene.
 3. When a run of `tutorial_sources.yaml` was trained again (or must be, after a change of its task), update its folder there; a fact outdated only because its run used older code is reworded rather than retrained, and the run listed for the next rebuild.
 4. Read the narration of the chapters whose code changed: an excerpt follows the file, but the sentence explaining it does not.
 5. Rebuild the changed series, then read `verification_report.md` and look at the contact sheets of the chapters you edited.
@@ -178,15 +180,58 @@ The keys of a storyboard:
 | `pace`, `voice` | Pace of the narration (1.0, the natural speed of the voice) and its voice (`{name: af_heart, language: en-us}`) |
 | `figures` | Figure series whose figures and facts the chapter uses |
 | `references` | Files, or `file · Class.method` and `file · Yaml.key` names, checked to exist |
+| `literal_numbers` | Numbers of the prose kept as typed in every scene, such as `["3x3", H.264]` ([Numbers In The Texts](#numbers-in-the-texts)) |
 | `scenes` | The scenes, in order |
 
-Paths in a storyboard take a prefix: `figures:` (the figures of the cache, `figures:<series>/...`), `repository:` (a file of the repository), `runs:` (the experiments folder), `animations:` (the animations folder of the project, else the one of the builder). Texts quote the facts of the figure scripts as `{{series.name}}` or `{{series.name:format}}` (a Python format such as `.1%`); a value made of a placeholder alone takes the fact as it is, a list or a number, such as the box of a panel. Indices after the name take one item of a list fact: `{{series.panel_boxes[2]}}` (the box of the third panel, for a highlight) or `{{series.matrix[1][0]:.2f}}`; an index outside the list stops the build.
+Any other key stops the build, naming the key it looks like (`literal_number (literal_numbers?)`).
 
+Paths in a storyboard take a prefix: `figures:` (the figures of the cache, `figures:<series>/...`), `repository:` (a file of the repository), `runs:` (the experiments folder), `animations:` (the animations folder of the project, else the one of the builder). Texts quote the facts of the figure scripts as `{{series.name}}` or `{{series.name:format}}` (a Python format such as `.1%`), and the values of the configurations and constants of the repository as `{{config:<file>#<Key.path>}}` and `{{constant:<file.py>#<NAME>}}` ([Numbers In The Texts](#numbers-in-the-texts)); a value made of a placeholder alone takes the fact as it is, a list or a number, such as the box of a panel. Indices after the name take one item of a list fact: `{{series.panel_boxes[2]}}` (the box of the third panel, for a highlight) or `{{series.matrix[1][0]:.2f}}`; an index outside the list stops the build.
+
+
+## Numbers In The Texts
+So that a chapter stays true when a configuration, a constant or a run changes, every number it quotes comes from a
+placeholder filled at build time, and the reference check stops the build on a number typed by hand.
+
+### Placeholders
+Wherever a text needs a value of a run or of the repository, a placeholder fills it at build time, in the narration,
+the texts of the scenes (`TEXT_KEYS` of `storyboard_loading.py`), the diagram elements, the data, views, highlights and
+reveals.
+
+| Placeholder | Value |
+|---|---|
+| `{{series.name}}`, `{{series.matrix[1][0]:.2f}}` | A fact of the figure scripts of a series (`facts.json`), left as it is by the reference check when the figures are not built |
+| `{{config:<file>#<Key.path>}}` | A value of a YAML or JSON file of the repository by its key path, list items as `[0]`: `{{config:configurations/classification/configuration_synthetic_shapes.yaml#Data.image_settings.size}}` |
+| `{{constant:<file.py>#<NAME>}}` | A constant of a Python module, `NAME` or `Class.NAME`, then optional keys and indices into it (`STRENGTHS.random_haze`, `SIZES[1]`), read from the source by `ast.literal_eval` without importing the module; a name assigned twice takes its last assignment |
+
+- The file is relative to the repository, and `#` separates it from the key path, so that the `:` of the format stays unambiguous: `{{config:<file>#<Key.path>:<format>}}`.
+- The format is a Python format (`.1%`, `,d`, `.2f`), or `words` on any fact or value: the English words of a whole number (an int, or a float without decimals), written the American way of the voice, without "and" and with a hyphen between the tens and the units: 8 gives "eight", 2304 "two thousand three hundred four", -42 "minus forty-two", up to 999,999,999,999. A value that is not a whole number stops the build.
+- The repository values need no figure, so the reference check reads every one of them: a missing file, key, list item or constant, or a constant that is not a literal (`2 ** 10`, a call), is a problem naming the storyboard, the scene and the placeholder.
+- A `{{...}}` that is neither a fact nor a repository value (`{{confg:...}}`) is a problem too, since it would be spoken as it is written.
+
+### Number Lint
+Before a storyboard is built, the reference check reads its texts as they are written, removes their placeholders, and
+lists every number left, as `<storyboard>, scene N (title), sentence M: "<number>" in "<excerpt>"` (or the place of the
+text instead of the sentence, such as `items[2].text` or `elements[4].label`, list items counted from 0). The build stops on any of them.
+
+- The texts linted are the narration sentences (numbered from 1) and the texts shown on screen that the storyboard types: titles, headings, subheadings, footnotes, summary items, terminal lines, text panel columns, and the texts, labels, captions, segments, value labels, axis titles and row, column and group labels of the diagram elements. The excerpts and their highlights (read from files), the data of the pages, the boxes and the chips are not.
+- A number is a token holding a digit, or a number word: zero, two to twenty, thirty to ninety, hundred, thousand, million ("one" is too common in English to count). Number words following each other, with an "and" between them, make one number ("five hundred and twelve"); a compound holding one is a number too ("two-stage").
+- A token holding a digit is a name, not a number, when it holds a character of code (`_ / \ = < > [ ] { } | `` ` ``) and a letter (`x_min2`, `runs/run_1`, `boxes[0]`), a dot followed by a letter (`model2.onnx`, `torch.float16`), a letter right before its first digit while starting with a letter (`B1x16`, `ResNet50`, `fp16`, `v2`), or, before its first digit, a name of two capitals or more in a row or with a capital after its first letter (`IN-KAR-512`, `HFLAT.128-HLN-CWB`, `SHA-256`, `ImageNet-22k`, `mAP@0.5`). Numbers of the prose stay numbers: `3x3`, `2D`, `10GB`, `1e-3`, `top-2`, `H.264`, `50%`, `Linear(64`.
+- A scene with `example: true` (a worked example with made-up values, such as a synthetic batch of boxes) is left out.
+- `literal_numbers` of the scene or of the storyboard (every scene) keeps intentional numbers of the prose: `literal_numbers: ["3x3", top-2, H.264, two]`. Every item is matched as a whole token or as a part of a compound, not inside a longer number or word ("3x3" leaves "3x3x3" listed, "two" covers "Two" and "two-stage"), ignoring the case; a YAML number such as `2` is read as the text "2".
+
+### Rounding Lint
+Since a listener cannot follow many decimals, the reference check also lists every placeholder of a narration sentence
+whose format gives more than two digits after the decimal point, unless the scene lists it in `exact_facts`. The texts
+shown on screen are not limited.
+
+- `f`, `F`, `e`, `E` and `%` give their precision (6 without one): `.2f`, `.1%` and `.2%` pass, `.3f`, `.3%` and `e` do not; `g`, `G`, `n` and a precision without type give their precision minus one (the decimals of a number between 1 and 10, 5 without precision): `.3g` passes, `g` does not; `d`, `words` and the other types give none.
+- A placeholder without precision nor type (`{{series.name}}`, `{{series.name:,}}`) prints its value as it is: it is a problem when its value is known (a repository value, or a fact of figures already in the cache) and is a float written with more than two decimals.
+- `exact_facts` names the placeholders read with all their decimals: `series.name` (any of its indices) or `series.name[2]` for a fact, `config:<file>#<Key.path>` and `constant:<file.py>#<NAME>` for a repository value, without the format.
 
 ## Scene Reference
 Whenever a storyboard needs a new scene, its kind decides the keys it takes and what is drawn.
 
-Every scene has a `kind`, a `title` (but the title card), a `narration`, an optional `code_reference` (shown under its title: `file · name`, checked by the reference check) and an optional `hold_after` (`{sentence index: seconds}`, a longer pause after a sentence).
+Every scene has a `kind`, a `title` (but the title card), a `narration`, an optional `code_reference` (shown under its title: `file · name`, checked by the reference check), an optional `hold_after` (`{sentence index: seconds}`, a longer pause after a sentence), and the optional keys of the number lint, `example`, `literal_numbers` and `exact_facts` ([Numbers In The Texts](#numbers-in-the-texts)). A key that is not one of its kind stops the build, naming the key it looks like (`exmaple (example?)`); an html scene of a page of the project may hold keys of its own, read by its page (such as `steps`), unless one is so close to a key of the builder that it looks misspelt.
 
 | Kind | Keys | Drawn |
 |---|---|---|
@@ -203,7 +248,7 @@ The `source` of an excerpt is a file with:
 - `function`: a function, class or constant of a Python file (`ConvolutionBlock.compute_layers`, `SUPERVISED_AUGMENTATION_STRENGTHS`), its docstring left out unless `docstring: true`, narrowed by `start` and `end` patterns (a constant keeping its first line, as a function its signature);
 - or `start`, `end` and `count` for any text file.
 
-A highlight is `{match: <regular expression>, sentences: [...]}` (or `always: true`, `first_only: true`) and must match a line, so a renamed key breaks the reference check instead of highlighting nothing. The font of an excerpt shrinks from 26 to 18 pixels to fit; longer excerpts stop the build. `font_size` (an even size from 16 to 34) forces the size of an excerpt or of the lines of a text panel, larger for a short one that would leave the card empty, smaller for a long one; a size at which the scene does not fit stops the build, naming the largest size that fits.
+A highlight is `{match: <regular expression>, sentences: [...]}` (or `always: true`, `first_only: true`) and must match a line, so a renamed key breaks the reference check instead of highlighting nothing. In an excerpt of a YAML or JSON file (its `keys`, or `start`, `end` and `count` of a `.yaml`, `.yml` or `.json` file), `{key: Data.augmentation.probability, sentences: [...]}` highlights the line of that key path instead, found from the structure of the file (the marks of `yaml.compose`) whatever its value: the line of the key, with the lines of its value unless the value is a block mapping (whose keys have their own lines), and every line of a list item named by its index (`Data.augmentation.types[1]`, `annotations[0].category_id`). The key must be in the file and shown in the excerpt. A highlight on a value (`match: "probability: 0.25"`) breaks when the value changes, the same highlight by `key` does not. Both forms work in the yaml and code scenes and in the `listing` elements of the diagrams; a highlight takes one of `match` and `key`, and an unknown key of a highlight stops the build. The font of an excerpt shrinks from 26 to 18 pixels to fit; longer excerpts stop the build. `font_size` (an even size from 16 to 34) forces the size of an excerpt or of the lines of a text panel, larger for a short one that would leave the card empty, smaller for a long one; a size at which the scene does not fit stops the build, naming the largest size that fits.
 
 `views` of an image scene are `{box: [left, top, right, bottom], from_sentence: <index>}` in pixels of the figure; `highlights` are `{box, sentences}`; `reveals` uncover a region of the `overlay` image from its left edge while their `sentence` is spoken.
 
@@ -224,7 +269,7 @@ An html scene with `page: diagram` draws its `elements` in the content area, 176
 | `cuboid` | `box` (front face), `depth`, `fill`, `text`, `label` (a tensor and its shape) |
 | `grid` | `box`, `values` (rows), `show_values`, `decimals`, `row_labels`, `column_labels`, `low_colour`, `high_colour`, `marks` (`row`, `column`, `sentences`) |
 | `curve` | `box`, `series` (`name`, `colour`, `points`, `highlight`, `dim`), `x_range`, `y_range`, `x_ticks`, `y_ticks`, `x_label`, `y_label`; the names written at the last points are moved apart when they would overlap, so leave room right of the box |
-| `listing` | `box`, `source` (like an excerpt), `highlights`, `font` |
+| `listing` | `box`, `source` (like an excerpt), `highlights` (`match` or `key`, like an excerpt), `font` |
 
 Fonts: `diagram_heading`, `diagram_bold`, `diagram_text`, `diagram_small`, `diagram_tiny`, `diagram_monospace`, `diagram_monospace_small`, `diagram_monospace_tiny`, `code_text`. Colours: `text`, `dim`, `accent`, `key`, `value`, `box`, `border`, `card`, and the series colours `blue`, `aqua`, `yellow`, `magenta`, `violet`, `red`, always labelled by their text; or `#rrggbb`. The palette (a dark ink blue with a cyan accent) is defined in `tutorial_builder/layout.py` and copied in `tutorial_builder/animations/common/tutorial.js` and `tutorial.css`; a test fails when the copies differ, and the figure scripts take their colours from `layout.py`, so a new palette needs `--force-figures`. A page of a project (`tutorials/animations/<number>_<series>/<name>.html`) loads `../common/tutorial.js`, served next to it by the builder, and adds animated parts with `Tutorial.registerCustom(setup)`, the setup returning the function drawing them at a time.
 
@@ -282,3 +327,13 @@ Before tagging a version, run the tests from the root of this repository (the pr
 ```bash
 uv run pytest
 ```
+
+## Release Notes
+If you are looking for what a new tag changes for a project, its notes list the changes a storyboard sees.
+
+### 1.2.0
+- Repository value placeholders: `{{config:<file>#<Key.path>[:format]}}` reads a key of a YAML or JSON file of the repository, `{{constant:<file.py>#<NAME or Class.NAME>[:format]}}` a constant of a Python module from its source; the reference check reads every one of them, figures or not.
+- The `words` format writes a whole fact or value in English words (`{{series.count:words}}`).
+- Key highlights: `{key: <Key.path>, sentences: [...]}` highlights a key of a YAML or JSON excerpt found from the structure of the file, in the yaml and code scenes and the listing elements.
+- Number lint and rounding lint in the reference check, which stop the build: numbers typed by hand in the narration and the screen texts, and narration placeholders read with more than two decimals. New scene keys `example`, `literal_numbers` and `exact_facts`, new storyboard key `literal_numbers`. A project whose storyboards type numbers by hand fails its reference check once it moves to this tag, until they quote placeholders or list their intentional numbers.
+- Unknown keys of a storyboard, of a scene (but the keys of the pages of a project) and of an excerpt highlight stop the build, naming the key they look like.

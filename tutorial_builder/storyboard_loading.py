@@ -3,13 +3,17 @@ Loading of the storyboards of a project (its storyboards folder), the YAML files
 and its narration, into the plain dictionaries the renderers draw. Everything a storyboard quotes from the repository is
 read at build time, so that a video rebuilt after the code changed shows the code as it is: the excerpts of
 configurations (the blocks of their keys, under their parent keys) and of the code (a function or class found by its name), the lines
-being explained highlighted by a pattern rather than by their number; the numbers of the real runs, written by the
-figure scripts into facts.json and named in the texts as {{series.name}}; the figures and files, named with a prefix
-(figures:, repository:, runs:, animations:). Anything missing stops the build with a message naming it, which is also
-how reference_check.py finds the storyboards a change of the repository broke.
+being explained highlighted by a pattern or by their key path rather than by their number; the numbers of the real
+runs, written by the figure scripts into facts.json and named in the texts as {{series.name}}; the values of the
+configurations and constants of the repository, named as {{config:file.yaml#Key.path}} and
+{{constant:file.py#NAME}}; the figures and files, named with a prefix (figures:, repository:, runs:, animations:).
+Every key of a storyboard and of its scenes is checked, so that a misspelt key stops the build instead of being
+ignored. Anything missing stops the build with a message naming it, which is also how reference_check.py finds the
+storyboards a change of the repository broke.
 """
 
 import ast
+import difflib
 import functools
 import json
 import re
@@ -18,8 +22,11 @@ import textwrap
 import yaml
 
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
+from tutorial_builder.number_words import convert_number_to_words
+from tutorial_builder.repository_values import (YAML_SUFFIXES, RepositoryValueError, find_yaml_key_line_range,
+                                                get_definition_name, read_configuration_value, read_python_constant)
 from tutorial_builder.settings import BuildSettings, find_animation_file
 
 # Kinds of scenes and the keys every one of them needs, besides its narration
@@ -27,12 +34,44 @@ SCENE_REQUIRED_KEYS = {"title_card": ["heading", "subheading"], "image": ["title
                        "text_panel": ["title", "columns"], "yaml": ["title", "source"], "code": ["title", "source"],
                        "terminal": ["title", "lines"], "summary": ["title", "items"], "html": ["title", "page"]}
 
-# Keys of a storyboard
+# Keys every scene may take besides those of its kind: the lint keys example (a worked example with made-up values,
+# left out of the number lint), literal_numbers (numbers of the prose kept as typed) and exact_facts (placeholders the
+# narration reads with all their decimals), read by text_lint.py
+SCENE_COMMON_KEYS = ["kind", "title", "narration", "code_reference", "hold_after", "example", "literal_numbers",
+                     "exact_facts"]
+
+# Optional keys of every kind of scene, besides its required and common keys
+SCENE_OPTIONAL_KEYS = {"title_card": ["footnote"], "image": ["views", "highlights", "crop_box", "overlay", "reveals"],
+                       "text_panel": ["footnote", "font_size"], "yaml": ["highlights", "syntax", "file_label",
+                                                                         "font_size"],
+                       "code": ["highlights", "syntax", "file_label", "font_size"], "terminal": [], "summary": [],
+                       "html": ["elements", "data", "card"]}
+
+# Page of the builder drawing the diagram elements: an html scene of any other page (a page of the project) may hold
+# keys of its own, read by its page, unless they are so close to a key of the builder that they look misspelt
+DIAGRAM_PAGE = "diagram"
+MISSPELT_KEY_SIMILARITY = 0.8
+
+# Keys of a storyboard, required then optional (literal_numbers applying to every scene)
 STORYBOARD_REQUIRED_KEYS = ["series", "series_title", "chapter", "title", "output_name", "pace", "voice", "scenes"]
+STORYBOARD_OPTIONAL_KEYS = ["figures", "references", "literal_numbers"]
+
+# Keys of a highlight of an excerpt (a yaml or code scene, a listing element): match (a pattern) or key (a key path of
+# a YAML or JSON excerpt), and when it shows
+EXCERPT_HIGHLIGHT_KEYS = ["match", "key", "sentences", "always", "first_only"]
 
 # Placeholders of the facts of the runs in the texts: {{series.name}} or {{series.name:format}}, the name followed by
 # indices to take one item of a list fact ({{series.panel_boxes[2]}}, {{series.matrix[1][0]:.2f}})
 FACT_PATTERN = re.compile(pattern=r"\{\{\s*([A-Za-z_]\w*)\.([A-Za-z_][\w.]*)((?:\[\d+\])*)\s*(?::([^}]*))?\}\}")
+
+# Placeholders of the values of the repository: {{config:<file>#<Key.path>[:format]}} for a key of a configuration,
+# {{constant:<file.py>#<NAME or Class.NAME>[:format]}} for a constant of a module, the # keeping the : of the format
+# unambiguous; the groups are the kind, the file, the key path and the format
+REPOSITORY_VALUE_PATTERN = re.compile(pattern=r"\{\{\s*(config|constant):([^#{}\s][^#{}]*?)\s*#\s*([^:{}]+?)\s*"
+                                              r"(?::([^}]*))?\}\}")
+
+# Format of a placeholder writing a whole number in English words
+WORDS_FORMAT = "words"
 
 # Roots of the prefixes of the paths named in the storyboards, the others being found in the settings of the build
 PATH_PREFIXES = ("figures:", "repository:", "runs:", "animations:")
@@ -104,12 +143,86 @@ def find_fact_value(match: re.Match, facts: Dict[str, Dict[str, Any]], context: 
     return value
 
 
+def find_repository_value(match: re.Match, repository_root: Optional[Path], context: str) -> Any:
+    """
+    Gives the value named by one placeholder of the repository: {{config:<file>#<Key.path>}} reads a key of a
+    configuration file, {{constant:<file.py>#<NAME>}} a constant of a module from its source, so that a sentence quotes
+    the value of the repository rather than a number typed by hand. They need no figure, so the reference check
+    resolves every one of them.
+
+    Args:
+        match (re.Match): The placeholder matched by REPOSITORY_VALUE_PATTERN.
+        repository_root (Optional[Path]): The repository of the project, None where no repository is known.
+        context (str): Where the text is, for the error message.
+
+    Returns:
+        Any: The value.
+
+    Raises:
+        ValueError: If the file, the key or the constant is missing, or the constant is not a literal, the message
+            naming the storyboard, the scene and the placeholder.
+    """
+    kind, path_text, key_path = match.group(1), match.group(2).strip(), match.group(3).strip()
+    if repository_root is None:
+        raise ValueError(f"{context}: {match.group(0)} reads the repository, whose root was not given.")
+    file_path = repository_root / path_text
+    try:
+        if not file_path.is_file():
+            raise RepositoryValueError(f"no file {path_text} in the repository {repository_root}")
+        if kind == "config":
+            return read_configuration_value(file_path=file_path, key_path=key_path, file_label=path_text)
+        if file_path.suffix != ".py":
+            raise RepositoryValueError(f"{path_text} is not a Python module, the only files constant: reads")
+        return read_python_constant(file_path=file_path, name_path=key_path, file_label=path_text)
+    except RepositoryValueError as error:
+        raise ValueError(f"{context}: {match.group(0)}: {error}.") from error
+
+
+def format_placeholder_value(value: Any, format_specification: Optional[str], placeholder: str, context: str) -> str:
+    """
+    Writes the value of a placeholder (a fact of a run or a value of the repository) into its text with the format of
+    the placeholder: a Python format such as .1% or ,d, or words for the English words of a whole number
+    ({{series.count:words}} giving "eight"), so that the narration can say a number in words that the voice reads
+    as written.
+
+    Args:
+        value (Any): The value of the placeholder.
+        format_specification (Optional[str]): The format of the placeholder, None or empty for the value as it is.
+        placeholder (str): The placeholder, for the error messages.
+        context (str): Where the text is, for the error messages.
+
+    Returns:
+        str: The formatted value.
+
+    Raises:
+        ValueError: If the value does not take the format, such as words for a value that is not a whole number.
+    """
+    specification = (format_specification or "").strip()
+
+    # Words of a whole number, an int or a float without decimals
+    if specification == WORDS_FORMAT:
+        is_whole_number = isinstance(value, int) or (isinstance(value, float) and value.is_integer())
+        if isinstance(value, bool) or not is_whole_number:
+            raise ValueError(f"{context}: {placeholder} writes a whole number in words, but its value is {value!r}.")
+        try:
+            return convert_number_to_words(number=int(value))
+        except ValueError as error:
+            raise ValueError(f"{context}: {placeholder}: {error}") from error
+
+    # Any other format given to the format() of Python
+    try:
+        return format(value, specification)
+    except (ValueError, TypeError) as error:
+        raise ValueError(f"{context}: {placeholder} cannot format {value!r} ({type(value).__name__}) with "
+                         f"{specification!r}: {error}.") from error
+
+
 def format_fact_placeholder(match: re.Match, facts: Dict[str, Dict[str, Any]], context: str) -> str:
     """
     Gives the text of one placeholder {{series.name:format}}: the fact written by the figure scripts of the series (or
-    the item its indices name), formatted with the format of the placeholder (such as .1% or ,d), called by fill_facts
-    for every placeholder. A series whose facts are None (figures not built, for the reference check) keeps its
-    placeholders.
+    the item its indices name), formatted with the format of the placeholder (such as .1%, ,d or words), called by
+    fill_facts for every placeholder. A series whose facts are None (figures not built, for the reference check) keeps
+    its placeholders.
 
     Args:
         match (re.Match): The placeholder matched by FACT_PATTERN.
@@ -121,35 +234,68 @@ def format_fact_placeholder(match: re.Match, facts: Dict[str, Dict[str, Any]], c
     """
     if match.group(1) in facts and facts[match.group(1)] is None:
         return match.group(0)
-    return format(find_fact_value(match=match, facts=facts, context=context), (match.group(4) or "").strip())
+    return format_placeholder_value(value=find_fact_value(match=match, facts=facts, context=context),
+                                    format_specification=match.group(4), placeholder=match.group(0), context=context)
 
 
-def fill_facts(value: Any, facts: Dict[str, Dict[str, Any]], context: str) -> Any:
+def format_repository_placeholder(match: re.Match, repository_root: Optional[Path], context: str) -> str:
     """
-    Fills the placeholders of the facts in a text of a scene, or in every text of a list or dictionary of texts, so
-    that a narration or a label quotes the numbers of the real runs read at build time. A text that is one placeholder
-    without format, such as "{{foundations.loss_panel_box}}", is replaced by the fact itself, a list or a number, so
-    that the boxes of the panels of a figure come from the script that drew it.
+    Gives the text of one placeholder {{config:...}} or {{constant:...}}: the value read from the repository,
+    formatted with the format of the placeholder, called by fill_facts for every such placeholder.
+
+    Args:
+        match (re.Match): The placeholder matched by REPOSITORY_VALUE_PATTERN.
+        repository_root (Optional[Path]): The repository of the project.
+        context (str): Where the text is, for the error message.
+
+    Returns:
+        str: The formatted value.
+    """
+    return format_placeholder_value(value=find_repository_value(match=match, repository_root=repository_root,
+                                                                context=context),
+                                    format_specification=match.group(4), placeholder=match.group(0), context=context)
+
+
+def fill_facts(value: Any, facts: Dict[str, Dict[str, Any]], context: str,
+               repository_root: Optional[Path] = None) -> Any:
+    """
+    Fills the placeholders in a text of a scene, or in every text of a list or dictionary of texts: the facts of the
+    runs ({{series.name}}) and the values of the repository ({{config:...}}, {{constant:...}}), so that a narration or
+    a label quotes the numbers of the real runs and the configurations read at build time. A text that is one
+    placeholder without format, such as "{{foundations.loss_panel_box}}", is replaced by the value itself, a list or a
+    number, so that the boxes of the panels of a figure come from the script that drew it.
 
     Args:
         value (Any): A text, or a list or dictionary holding texts.
         facts (Dict[str, Dict[str, Any]]): The facts of every figure series.
         context (str): Where the value is, for the error message.
+        repository_root (Optional[Path]): The repository read by the {{config:...}} and {{constant:...}} placeholders,
+            None when the texts hold none.
 
     Returns:
-        Any: The value with its facts.
+        Any: The value with its facts and values.
     """
     if isinstance(value, str):
         # A text made of one placeholder without format takes the value of its fact or item as it is (a box, a number)
         whole_match = FACT_PATTERN.fullmatch(string=value.strip())
         if whole_match is not None and whole_match.group(4) is None and facts.get(whole_match.group(1)) is not None:
             return find_fact_value(match=whole_match, facts=facts, context=context)
-        return FACT_PATTERN.sub(repl=functools.partial(format_fact_placeholder, facts=facts, context=context),
+        whole_match = REPOSITORY_VALUE_PATTERN.fullmatch(string=value.strip())
+        if whole_match is not None and whole_match.group(4) is None:
+            return find_repository_value(match=whole_match, repository_root=repository_root, context=context)
+
+        # Facts of the runs, then values of the repository, formatted within the text
+        text = FACT_PATTERN.sub(repl=functools.partial(format_fact_placeholder, facts=facts, context=context),
                                 string=value)
+        return REPOSITORY_VALUE_PATTERN.sub(repl=functools.partial(format_repository_placeholder,
+                                                                   repository_root=repository_root, context=context),
+                                            string=text)
     if isinstance(value, list):
-        return [fill_facts(value=item, facts=facts, context=context) for item in value]
+        return [fill_facts(value=item, facts=facts, context=context, repository_root=repository_root)
+                for item in value]
     if isinstance(value, dict):
-        return {key: fill_facts(value=item, facts=facts, context=context) for key, item in value.items()}
+        return {key: fill_facts(value=item, facts=facts, context=context, repository_root=repository_root)
+                for key, item in value.items()}
     return value
 
 
@@ -187,25 +333,25 @@ def find_yaml_key_lines(lines: List[str]) -> List[Dict[str, Any]]:
     return key_lines
 
 
-def extract_yaml_excerpt(file_path: Path, keys: List[str], keep_comments: bool) -> List[str]:
+def select_yaml_excerpt_lines(lines: List[str], keys: List[str], keep_comments: bool,
+                              file_path: Path) -> List[Optional[int]]:
     """
-    Cuts the blocks of some keys out of a configuration file, each block under the lines of its parent keys and the
-    blocks separated by "..." where lines are skipped, so that the excerpt reads like the file: a key line, its comments
-    and every line indented under it. The comments describing a key, just above it, come with it when kept; without
-    them, the blank lines that separated the commented keys go too, so that the excerpt stays compact.
+    Chooses the lines of a configuration file making the excerpt of some keys (see extract_yaml_excerpt), as their
+    indices in the file, None standing for a "..." line where lines are skipped; the indices let the key highlights
+    find the excerpt lines of a key from the structure of the file.
 
     Args:
-        file_path (Path): The YAML file.
+        lines (List[str]): The lines of the YAML file.
         keys (List[str]): The dotted paths of the keys, in the order of the file.
         keep_comments (bool): Whether the comment lines, and the blank lines between them, are kept.
+        file_path (Path): The YAML file, for the error message.
 
     Returns:
-        List[str]: The lines of the excerpt, dedented.
+        List[Optional[int]]: The index in the file of every line of the excerpt, None for a "..." line.
 
     Raises:
         KeyError: If a key is not in the file.
     """
-    lines = file_path.read_text(encoding="utf-8").splitlines()
     key_lines = find_yaml_key_lines(lines=lines)
     paths = {key_line["path"]: key_line for key_line in key_lines}
     selected_indices = set()
@@ -239,8 +385,8 @@ def extract_yaml_excerpt(file_path: Path, keys: List[str], keep_comments: bool) 
             if key.startswith(parent_line["path"] + ".") and parent_line["index"] < key_line["index"]:
                 selected_indices.add(parent_line["index"])
 
-    # Lines in the order of the file, "..." where lines are skipped, comments and blank lines dropped when asked
-    excerpt_lines = []
+    # Lines in the order of the file, "..." (None) where lines are skipped, comments and blank lines dropped when asked
+    excerpt_indices = []
     previous_index = None
     for line_index in sorted(selected_indices):
         line = lines[line_index]
@@ -250,31 +396,43 @@ def extract_yaml_excerpt(file_path: Path, keys: List[str], keep_comments: bool) 
             skipped_lines = [lines[skipped] for skipped in range(previous_index + 1, line_index)]
             if any(skipped.strip() and (keep_comments or not skipped.strip().startswith("#"))
                    for skipped in skipped_lines):
-                indentation = len(line) - len(line.lstrip())
-                excerpt_lines.append(" " * indentation + "...")
-        excerpt_lines.append(line)
+                excerpt_indices.append(None)
+        excerpt_indices.append(line_index)
         previous_index = line_index
-    return textwrap.dedent(text="\n".join(excerpt_lines)).splitlines()
+    return excerpt_indices
 
 
-def get_definition_name(node: ast.AST) -> Optional[str]:
+def extract_yaml_excerpt(file_path: Path, keys: List[str], keep_comments: bool) -> List[str]:
     """
-    Gives the name a statement of a module or class defines, for the excerpts and chips naming it: a function, a class,
-    or a constant assigned to a single name (the type lists and strength tables of the augmentation code, for instance).
+    Cuts the blocks of some keys out of a configuration file, each block under the lines of its parent keys and the
+    blocks separated by "..." where lines are skipped, so that the excerpt reads like the file: a key line, its comments
+    and every line indented under it. The comments describing a key, just above it, come with it when kept; without
+    them, the blank lines that separated the commented keys go too, so that the excerpt stays compact.
 
     Args:
-        node (ast.AST): The statement.
+        file_path (Path): The YAML file.
+        keys (List[str]): The dotted paths of the keys, in the order of the file.
+        keep_comments (bool): Whether the comment lines, and the blank lines between them, are kept.
 
     Returns:
-        Optional[str]: The name, or None for a statement defining no single name.
+        List[str]: The lines of the excerpt, dedented.
+
+    Raises:
+        KeyError: If a key is not in the file.
     """
-    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-        return node.name
-    if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-        return node.target.id
-    if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
-        return node.targets[0].id
-    return None
+    lines = file_path.read_text(encoding="utf-8").splitlines()
+    excerpt_indices = select_yaml_excerpt_lines(lines=lines, keys=keys, keep_comments=keep_comments,
+                                                file_path=file_path)
+
+    # The lines of the file, a "..." at the indentation of the line following it where lines are skipped
+    excerpt_lines = []
+    for position, line_index in enumerate(excerpt_indices):
+        if line_index is None:
+            next_line = lines[excerpt_indices[position + 1]]
+            excerpt_lines.append(" " * (len(next_line) - len(next_line.lstrip())) + "...")
+        else:
+            excerpt_lines.append(lines[line_index])
+    return textwrap.dedent(text="\n".join(excerpt_lines)).splitlines()
 
 
 def find_python_definition(tree: ast.Module, qualified_name: str) -> ast.AST:
@@ -365,6 +523,40 @@ def extract_python_excerpt(file_path: Path, qualified_name: str, keep_docstring:
     return textwrap.dedent(text="\n".join(excerpt_lines)).splitlines()
 
 
+def find_text_excerpt_range(lines: List[str], file_path: Path, start_pattern: Optional[str],
+                            end_pattern: Optional[str], line_count: Optional[int]) -> Tuple[int, int]:
+    """
+    Finds the first and last lines of a text excerpt (see extract_text_excerpt) in its file, also used by the key
+    highlights of an excerpt of a YAML or JSON file to place the lines of a key.
+
+    Args:
+        lines (List[str]): The lines of the text file.
+        file_path (Path): The text file, for the error messages.
+        start_pattern (Optional[str]): The pattern of the first line, or None.
+        end_pattern (Optional[str]): The pattern of the last line, or None.
+        line_count (Optional[int]): The number of lines when no end pattern is given, None for the rest of the file.
+
+    Returns:
+        Tuple[int, int]: The indices of the first and last lines of the excerpt in the file.
+
+    Raises:
+        KeyError: If no line matches a pattern.
+    """
+    start_index = 0
+    if start_pattern is not None:
+        start_index = next((index for index, line in enumerate(lines) if re.search(pattern=start_pattern,
+                                                                                    string=line)), None)
+        if start_index is None:
+            raise KeyError(f"No line of {file_path} matches {start_pattern!r}.")
+    end_index = len(lines) - 1 if line_count is None else min(len(lines) - 1, start_index + line_count - 1)
+    if end_pattern is not None:
+        end_index = next((index for index in range(start_index, len(lines)) if re.search(pattern=end_pattern,
+                                                                                       string=lines[index])), None)
+        if end_index is None:
+            raise KeyError(f"No line of {file_path} after {start_pattern!r} matches {end_pattern!r}.")
+    return start_index, end_index
+
+
 def extract_text_excerpt(file_path: Path, start_pattern: Optional[str], end_pattern: Optional[str],
                          line_count: Optional[int]) -> List[str]:
     """
@@ -385,32 +577,76 @@ def extract_text_excerpt(file_path: Path, start_pattern: Optional[str], end_patt
         KeyError: If no line matches a pattern.
     """
     lines = file_path.read_text(encoding="utf-8").splitlines()
-    start_index = 0
-    if start_pattern is not None:
-        start_index = next((index for index, line in enumerate(lines) if re.search(pattern=start_pattern,
-                                                                                    string=line)), None)
-        if start_index is None:
-            raise KeyError(f"No line of {file_path} matches {start_pattern!r}.")
-    end_index = len(lines) - 1 if line_count is None else min(len(lines) - 1, start_index + line_count - 1)
-    if end_pattern is not None:
-        end_index = next((index for index in range(start_index, len(lines)) if re.search(pattern=end_pattern,
-                                                                                       string=lines[index])), None)
-        if end_index is None:
-            raise KeyError(f"No line of {file_path} after {start_pattern!r} matches {end_pattern!r}.")
+    start_index, end_index = find_text_excerpt_range(lines=lines, file_path=file_path, start_pattern=start_pattern,
+                                                     end_pattern=end_pattern, line_count=line_count)
     return lines[start_index:end_index + 1]
+
+
+def find_excerpt_file_lines(source: Dict[str, Any], file_path: Path, context: str) -> List[Optional[int]]:
+    """
+    Gives the index in its file of every line of an excerpt of a YAML or JSON file (None for a "..." line), so that a
+    key highlight, which finds the lines of its key in the file, marks the same lines in the excerpt: the blocks of the
+    keys of the source, or the lines between its start and end patterns.
+
+    Args:
+        source (Dict[str, Any]): The source of the excerpt: its file and keys, or start/end/count.
+        file_path (Path): The file of the source.
+        context (str): Where the excerpt is, for the error messages.
+
+    Returns:
+        List[Optional[int]]: The index in the file of every line of the excerpt, None for a "..." line.
+
+    Raises:
+        ValueError: If the source is not an excerpt of a YAML or JSON file.
+    """
+    if file_path.suffix.lower() not in YAML_SUFFIXES or "function" in source:
+        raise ValueError(f"{context}: a key highlight marks a key of a YAML or JSON excerpt, but the excerpt of "
+                         f"{file_path.name} is not one; use a match highlight.")
+    lines = file_path.read_text(encoding="utf-8").splitlines()
+    if "keys" in source:
+        return select_yaml_excerpt_lines(lines=lines, keys=source["keys"], keep_comments=source.get("comments", True),
+                                         file_path=file_path)
+    start_index, end_index = find_text_excerpt_range(lines=lines, file_path=file_path,
+                                                     start_pattern=source.get("start"), end_pattern=source.get("end"),
+                                                     line_count=source.get("count"))
+    return list(range(start_index, end_index + 1))
+
+
+def check_highlight_keys(highlight: Dict[str, Any], context: str) -> None:
+    """
+    Checks the keys of a highlight of an excerpt, so that a misspelt key stops the build instead of leaving a line
+    unmarked: one of match (a pattern) and key (a key path), with sentences, always or first_only.
+
+    Args:
+        highlight (Dict[str, Any]): The highlight.
+        context (str): Where the excerpt is, for the error message.
+
+    Raises:
+        ValueError: If the highlight has an unknown key, or not exactly one of match and key.
+    """
+    if not isinstance(highlight, dict):
+        raise ValueError(f"{context}: the highlight {highlight!r} is not a mapping of {EXCERPT_HIGHLIGHT_KEYS}.")
+    unknown_keys = [key for key in highlight if key not in EXCERPT_HIGHLIGHT_KEYS]
+    if unknown_keys:
+        raise ValueError(f"{context}: the highlight {highlight} has the unknown keys "
+                         f"{describe_unknown_keys(unknown_keys=unknown_keys, known_keys=EXCERPT_HIGHLIGHT_KEYS)}, "
+                         f"expected keys among {EXCERPT_HIGHLIGHT_KEYS}.")
+    if ("match" in highlight) == ("key" in highlight):
+        raise ValueError(f"{context}: the highlight {highlight} needs one of match (a pattern) and key (a key path).")
 
 
 def resolve_excerpt(source: Dict[str, Any], highlights: List[Dict[str, Any]], settings: BuildSettings, context: str,
                     figures_required: bool) -> List[Dict[str, Any]]:
     """
     Reads the lines of an excerpt (a yaml or code scene, a listing element of an HTML diagram) from its source and
-    marks the lines of its highlights: every highlight gives a pattern and the sentences during which its matching
-    lines are highlighted (or always), and must match at least one line, so that a renamed key or function breaks the
+    marks the lines of its highlights: every highlight gives a pattern (match) or, for an excerpt of a YAML or JSON
+    file, a key path (key, found by the structure of the file whatever its value), and the sentences during which its
+    lines are highlighted (or always), and must mark at least one line, so that a renamed key or function breaks the
     build instead of silently highlighting nothing.
 
     Args:
         source (Dict[str, Any]): The source of the excerpt: its file and keys, function or start/end/count.
-        highlights (List[Dict[str, Any]]): The highlights (match, sentences or always, first_only).
+        highlights (List[Dict[str, Any]]): The highlights (match or key, sentences or always, first_only).
         settings (BuildSettings): The settings of the build.
         context (str): Where the excerpt is, for the error messages.
         figures_required (bool): Whether a source among the figures of the cache must exist; when False, an excerpt
@@ -421,8 +657,11 @@ def resolve_excerpt(source: Dict[str, Any], highlights: List[Dict[str, Any]], se
 
     Raises:
         FileNotFoundError: If the source file does not exist.
-        KeyError: If a highlight matches no line.
+        KeyError: If a match highlight matches no line.
+        ValueError: If a highlight has unknown keys, or its key is missing from the file or not shown in the excerpt.
     """
+    for highlight in highlights:
+        check_highlight_keys(highlight=highlight, context=context)
     file_path = resolve_path(path_text=source["file"], settings=settings) if source["file"].startswith(PATH_PREFIXES) \
         else settings.repository_root / source["file"]
     if not file_path.exists() and not figures_required and file_path.is_relative_to(settings.figures_folder):
@@ -443,12 +682,29 @@ def resolve_excerpt(source: Dict[str, Any], highlights: List[Dict[str, Any]], se
                                      end_pattern=source.get("end"), line_count=source.get("count"))
     lines = [{"text": text, "highlight": False, "highlight_sentences": []} for text in texts]
 
-    # Highlights by pattern, every one matching at least one line
+    # Line of the file of every excerpt line, for the key highlights
+    file_line_indices = []
+    if any("key" in highlight for highlight in highlights):
+        file_line_indices = find_excerpt_file_lines(source=source, file_path=file_path, context=context)
+
+    # Highlights by pattern or by key, every one marking at least one line
     for highlight in highlights:
-        matched_lines = [line for line in lines if re.search(pattern=highlight["match"], string=line["text"])]
-        if not matched_lines:
-            raise KeyError(f"{context}: the highlight {highlight['match']!r} matches no line of the excerpt of "
-                           f"{file_path}.")
+        if "key" in highlight:
+            try:
+                first_line, last_line = find_yaml_key_line_range(file_path=file_path, key_path=str(highlight["key"]),
+                                                                 file_label=file_path.name)
+            except RepositoryValueError as error:
+                raise ValueError(f"{context}: the highlight key {highlight['key']!r}: {error}.") from error
+            matched_lines = [line for line, line_index in zip(lines, file_line_indices)
+                             if line_index is not None and first_line <= line_index <= last_line]
+            if not matched_lines:
+                raise ValueError(f"{context}: the highlight key {highlight['key']!r} (line {first_line + 1} of "
+                                 f"{file_path.name}) is not shown in the excerpt.")
+        else:
+            matched_lines = [line for line in lines if re.search(pattern=highlight["match"], string=line["text"])]
+            if not matched_lines:
+                raise KeyError(f"{context}: the highlight {highlight['match']!r} matches no line of the excerpt of "
+                               f"{file_path}.")
         if highlight.get("first_only", False):
             matched_lines = matched_lines[:1]
         for line in matched_lines:
@@ -510,11 +766,109 @@ def load_facts(figure_series: List[str], settings: BuildSettings,
     return facts
 
 
+def describe_unknown_keys(unknown_keys: List[str], known_keys: List[str]) -> str:
+    """
+    Writes the unknown keys of a storyboard, scene or highlight for an error message, each with the known key it is
+    closest to when it looks misspelt, so that a typo such as exmaple points to example.
+
+    Args:
+        unknown_keys (List[str]): The unknown keys.
+        known_keys (List[str]): The keys expected there.
+
+    Returns:
+        str: The keys, such as "exmaple (example?), colour".
+    """
+    descriptions = []
+    for key in unknown_keys:
+        close_keys = difflib.get_close_matches(word=str(key), possibilities=known_keys, n=1,
+                                               cutoff=MISSPELT_KEY_SIMILARITY)
+        descriptions.append(f"{key} ({close_keys[0]}?)" if close_keys else str(key))
+    return ", ".join(descriptions)
+
+
+def check_lint_keys(owner: Dict[str, Any], context: str) -> None:
+    """
+    Checks the values of the keys of the number lint of a scene or storyboard (text_lint.py): example a boolean,
+    literal_numbers a list of numbers or texts (a number written 2 in YAML being the text "2"), exact_facts a list of
+    placeholder names, so that a malformed list stops the build instead of exempting nothing.
+
+    Args:
+        owner (Dict[str, Any]): The scene or the storyboard.
+        context (str): Where it is, for the error message.
+
+    Raises:
+        ValueError: If a value has the wrong type.
+    """
+    if "example" in owner and not isinstance(owner["example"], bool):
+        raise ValueError(f"{context}: example is true or false, not {owner['example']!r}.")
+    for key, allowed_types in (("literal_numbers", (str, int, float)), ("exact_facts", (str,))):
+        if key not in owner:
+            continue
+        items = owner[key]
+        if not isinstance(items, list) or any(isinstance(item, bool) or not isinstance(item, allowed_types)
+                                              for item in items):
+            raise ValueError(f"{context}: {key} is a list of {'texts or numbers' if int in allowed_types else 'texts'}"
+                             f", not {items!r}.")
+
+
+def check_scene_keys(scene: Dict[str, Any], context: str) -> None:
+    """
+    Checks that every key of a scene is a key of its kind or a key of every scene, so that a misspelt key (exmaple,
+    literal_number, highlight) stops the build instead of being ignored. An html scene of a page of the project may
+    hold keys of its own, read by its page (such as steps), unless one looks like a misspelt key of the builder.
+
+    Args:
+        scene (Dict[str, Any]): The scene as written in the storyboard, its kind known.
+        context (str): Where the scene is, for the error message.
+
+    Raises:
+        ValueError: If a key is unknown, or a lint key has the wrong type.
+    """
+    known_keys = SCENE_COMMON_KEYS + SCENE_REQUIRED_KEYS[scene["kind"]] + SCENE_OPTIONAL_KEYS[scene["kind"]]
+    unknown_keys = [key for key in scene if key not in known_keys]
+
+    # Keys of the page of the project kept, but those close to a key of the builder
+    if scene["kind"] == "html" and scene.get("page") != DIAGRAM_PAGE:
+        unknown_keys = [key for key in unknown_keys if difflib.get_close_matches(
+            word=str(key), possibilities=known_keys, n=1, cutoff=MISSPELT_KEY_SIMILARITY)]
+    if unknown_keys:
+        described_keys = describe_unknown_keys(unknown_keys=unknown_keys, known_keys=known_keys)
+        raise ValueError(f"{context}: unknown keys {described_keys} for a {scene['kind']} scene, expected keys among "
+                         f"{sorted(known_keys)}.")
+    check_lint_keys(owner=scene, context=context)
+
+
+def check_storyboard_keys(storyboard: Dict[str, Any], storyboard_path: Path) -> None:
+    """
+    Checks the top-level keys of a storyboard: every required key present, and no unknown key, so that a misspelt
+    optional key (refrences, literal_number) stops the build instead of being ignored.
+
+    Args:
+        storyboard (Dict[str, Any]): The storyboard as written.
+        storyboard_path (Path): Its file, for the error message.
+
+    Raises:
+        ValueError: If a key is missing or unknown, or a lint key has the wrong type.
+    """
+    if not isinstance(storyboard, dict):
+        raise ValueError(f"{storyboard_path}: a storyboard is a mapping of keys {STORYBOARD_REQUIRED_KEYS}.")
+    missing_keys = [key for key in STORYBOARD_REQUIRED_KEYS if key not in storyboard]
+    if missing_keys:
+        raise ValueError(f"{storyboard_path}: missing keys {missing_keys}.")
+    known_keys = STORYBOARD_REQUIRED_KEYS + STORYBOARD_OPTIONAL_KEYS
+    unknown_keys = [key for key in storyboard if key not in known_keys]
+    if unknown_keys:
+        raise ValueError(f"{storyboard_path}: unknown keys "
+                         f"{describe_unknown_keys(unknown_keys=unknown_keys, known_keys=known_keys)}, expected keys "
+                         f"among {known_keys}.")
+    check_lint_keys(owner=storyboard, context=str(storyboard_path))
+
+
 def load_storyboard(storyboard_path: Path, settings: BuildSettings, figures_required: bool = True) -> Dict[str, Any]:
     """
-    Loads a storyboard and prepares it for the renderers: its keys checked, the facts of its figure series filled in
-    its texts, its paths made absolute, the excerpts of its yaml and code scenes read from the repository, every image
-    and HTML page checked on disk, its series label completed.
+    Loads a storyboard and prepares it for the renderers: its keys checked, the facts of its figure series and the
+    values of the repository filled in its texts, its paths made absolute, the excerpts of its yaml and code scenes
+    read from the repository, every image and HTML page checked on disk, its series label completed.
 
     Args:
         storyboard_path (Path): The YAML storyboard.
@@ -526,13 +880,12 @@ def load_storyboard(storyboard_path: Path, settings: BuildSettings, figures_requ
         Dict[str, Any]: The storyboard ready to render.
 
     Raises:
-        ValueError: If a key is missing, a scene kind is unknown or a scene has no narration.
+        ValueError: If a key is missing or unknown, a scene kind is unknown, a scene has no narration, or a value of
+            the repository named by a placeholder is missing.
         FileNotFoundError: If an image or an HTML page is missing.
     """
     storyboard = yaml.safe_load(storyboard_path.read_text(encoding="utf-8"))
-    missing_keys = [key for key in STORYBOARD_REQUIRED_KEYS if key not in storyboard]
-    if missing_keys:
-        raise ValueError(f"{storyboard_path}: missing keys {missing_keys}.")
+    check_storyboard_keys(storyboard=storyboard, storyboard_path=storyboard_path)
     facts = load_facts(figure_series=storyboard.get("figures", []), settings=settings,
                        figures_required=figures_required)
     # Numbered folder of the series holding the storyboard, for its chapter count here and for the output folder of
@@ -551,9 +904,11 @@ def load_storyboard(storyboard_path: Path, settings: BuildSettings, figures_requ
         missing_keys = [key for key in SCENE_REQUIRED_KEYS[scene["kind"]] + ["narration"] if not scene.get(key)]
         if missing_keys:
             raise ValueError(f"{context}: missing or empty keys {missing_keys}.")
+        check_scene_keys(scene=scene, context=context)
         for key in list(scene):
             if key in TEXT_KEYS or key in ("elements", "data", "views", "highlights", "reveals"):
-                scene[key] = fill_facts(value=scene[key], facts=facts, context=context)
+                scene[key] = fill_facts(value=scene[key], facts=facts, context=context,
+                                        repository_root=settings.repository_root)
         if scene["kind"] in ("yaml", "code"):
             scene.setdefault("file_label", scene["source"]["file"].split(":", 1)[-1])
         storyboard["scenes"][scene_index] = scene = resolve_scene_paths(value=scene, settings=settings)

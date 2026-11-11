@@ -9,6 +9,9 @@ class ConvolutionBlock:
     Stack of convolution layers with optional residual shortcuts, reduced to the counts the smoke storyboard shows.
     """
 
+    # Layers of a residual pair, quoted by the code scene of the smoke storyboard as a {{constant:...}} placeholder
+    PAIR_LAYERS = 2
+
     def __init__(self, number_layers: int, residual: bool, residual_parity: int) -> None:
         """
         Keeps the layer count and the placement of the residual shortcuts of the block.
