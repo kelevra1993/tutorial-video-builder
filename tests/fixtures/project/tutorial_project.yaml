@@ -1,0 +1,15 @@
+# Project of the tests of the builder: the smoke storyboard quoting the example repository next to this folder
+# Name shown on the index page
+name: "Fixture Project"
+# Repository whose code and configurations the storyboards quote, relative to this file
+repository_root: ../example_repository
+# Title bar of the terminal windows of the terminal scenes
+terminal_title: "bash — ~/Projects/example_repository"
+# Module of the repository making the figures of one series (python -m), unused by the smoke storyboard
+figures_module: example_package.make_figures
+# Videos and caches, overridden by every test with temporary folders
+output_folder: ~/Data/tutorial_builder_fixture_videos
+cache_folder: ~/.cache/tutorial_builder_fixture
+# Real runs and Python of the repository environment, relative to the repository
+experiments_folder: experiments
+repository_python: .venv/bin/python

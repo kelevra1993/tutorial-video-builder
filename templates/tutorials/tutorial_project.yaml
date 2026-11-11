@@ -1,0 +1,16 @@
+# Project file of the tutorial videos of this repository, read by tutorial-video-builder (build-tutorials --project)
+# Name of the project, in the title of the index page
+name: "My Repository"
+# Repository whose code and configurations the storyboards quote, relative to this file
+repository_root: ..
+# Title bar of the terminal windows of the terminal scenes, the folder the commands seem to run from
+terminal_title: "bash — ~/Projects/my-repository"
+# Module of the repository making the figures and facts of one series (figures/make_figures.py), run from its root
+figures_module: tutorials.figures.make_figures
+# Videos and index page, outside the repository; one folder per project, so that no build overwrites another
+output_folder: ~/Data/tutorial_videos/my-repository
+# Voice and speech recognition models, narration of every sentence, figures and previews, kept between builds
+cache_folder: ~/.cache/tutorial_builder/my-repository
+# Real runs read by the figure scripts, and Python of the repository environment running them, relative to the repository
+experiments_folder: experiments
+repository_python: .venv/bin/python

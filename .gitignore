@@ -1,0 +1,7 @@
+# Environments, caches and builds of the package
+.venv/
+__pycache__/
+.pytest_cache/
+dist/
+build/
+*.egg-info/

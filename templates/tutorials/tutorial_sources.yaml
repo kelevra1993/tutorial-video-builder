@@ -1,0 +1,10 @@
+# Real runs read by the figure scripts of the tutorials (tutorials/figures/<series>/figures.py), relative to the
+# experiments folder of the build. The runs are not in git: a build on another machine first trains them again with the
+# configuration and every change given under trained_with, then updates the run folder here when its run name changed.
+runs: {}
+#  classification:
+#    folder: <run folder name>
+#    trained_with: "configurations/example.yaml, 1500 iterations, learning rate 0.0002, a checkpoint every 500"
+
+# Files of the repository read by the figure scripts, such as the configuration a chapter shows and draws
+repository_files: {}

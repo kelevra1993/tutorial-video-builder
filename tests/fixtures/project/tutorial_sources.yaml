@@ -1,0 +1,3 @@
+# Real runs and repository files read by the figure scripts of a project; the fixture project has no figure script
+runs: {}
+repository_files: {}

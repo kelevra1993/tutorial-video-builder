@@ -1,0 +1,8 @@
+# Series of the tutorial videos, in the order of the index page and of a full build. Every series has its storyboards
+# in storyboards/<number>_<name>/ (<number> its two-digit position in this list, one YAML file per chapter), its
+# animated pages in animations/<number>_<name>/, its videos in <output folder>/<number>_<name>/, and its figure scripts
+# in figures/<name>/ when it has figures of its own.
+series:
+  - name: overview
+    title: "Overview"
+    description: "The whole repository in one video: what it does, for whom, and where to start."

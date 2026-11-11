@@ -1,0 +1,8 @@
+# Series of the fixture project: the smoke storyboard, then a series the index page test writes a chapter of
+series:
+  - name: smoke
+    title: "Smoke Test"
+    description: "One scene of every kind and one element of every type of the HTML diagrams."
+  - name: foundations
+    title: "Foundations"
+    description: "A series without storyboard, whose chapter the index page test writes as built."

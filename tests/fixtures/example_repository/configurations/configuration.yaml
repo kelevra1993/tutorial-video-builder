@@ -1,0 +1,10 @@
+# Configuration of the example repository, excerpted by the yaml scene of the smoke storyboard
+Experiment:
+  task: "classification"
+  batch_size: 64
+
+Optimization:
+  # Learning rate schedule after the warm-up: constant or cosine
+  learning_rate_schedule: "constant"
+  # Iterations of linear warm-up of the learning rate
+  warmup_iterations: 0
