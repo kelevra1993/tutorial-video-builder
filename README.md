@@ -25,12 +25,13 @@ encoding, checks and the index page.
 The videos are not stored in any repository: everything needed to rebuild them is. A build reads the storyboards of the
 project (one YAML file per chapter), the configurations and code of the repository they quote, and the figures made by
 its figure scripts from the real runs, then synthesizes the narration offline, draws or captures every frame, encodes
-every chapter with its subtitles, checks the narration by speech recognition, and writes an index page. Everything runs
-on the CPU at the lowest priority, so that the trainings keep the GPU.
+every chapter, checks its narration by speech recognition, joins the chapters of every series into one video with a
+chapter marker per chapter, and writes an index page. Everything runs on the CPU at the lowest priority, so that the
+trainings keep the GPU.
 
 | Folder or file | Content |
 |---|---|
-| `tutorial_builder/` | The builder: settings, storyboard loading, scene rendering, HTML capture, narration, encoding, checks, index page |
+| `tutorial_builder/` | The builder: settings, storyboard loading, scene rendering, HTML capture, narration, encoding, checks, join of the series videos, index page |
 | `tutorial_builder/animations/` | `diagram.html` and the engine of the HTML scenes, `common/tutorial.js` and `common/tutorial.css` |
 | `tutorial_builder/fonts/` | Inter and Hack, used by every frame and by the charts of the figure scripts |
 | `tutorial_builder/figure_context.py` | Repository, sources file and threads of the build, as the figure scripts of a project read them |
@@ -81,19 +82,21 @@ current folder. Every key is required.
 | `repository_root` | Repository the storyboards quote, relative to the project file (`..` for `tutorials/`) |
 | `terminal_title` | Title bar of the terminal windows of the terminal scenes |
 | `figures_module` | Module making the figures of one series, run with the repository Python from the repository root |
-| `output_folder` | Folder of the videos and of the index page, one per project so that no build overwrites another |
-| `cache_folder` | Folder of the models, narration, figures and previews |
+| `output_folder` | Folder of the series videos and of the index page, one per project so that no build overwrites another |
+| `cache_folder` | Folder of the models, narration, figures, previews and chapter videos |
 | `experiments_folder` | Folder of the real runs, relative to the repository |
 | `repository_python` | Python of the repository environment, relative to the repository |
 
 ## Rebuilding The Videos
-Each time a series changed, the launcher of the project rebuilds it from the root of the repository:
+Each time a series changed, the launcher of the project rebuilds it from the root of the repository. Every series
+gives one video joining all its chapters: a build of some chapters encodes those chapters, then joins them with the
+videos of the other chapters kept in the cache, so the first build of a series builds all its chapters.
 
 ```bash
-# Every series: figures, reference check, previews, videos, narration check, report and index page
+# Every series: figures, reference check, previews, chapter videos, narration check, series videos, report and index page
 tutorials/build_tutorials.sh
 
-# One series, or some chapters of it
+# One series, or some chapters of it (the other chapters of the series taken from the cache)
 tutorials/build_tutorials.sh --series foundations
 tutorials/build_tutorials.sh --series foundations --chapters 1 2
 
@@ -107,9 +110,9 @@ tutorials/build_tutorials.sh --series foundations --chapters 3 --previews-only -
 | Option | Effect |
 |---|---|
 | `--project` | `tutorial_project.yaml` of the project or its folder (the launcher gives its own folder) |
-| `--series`, `--chapters` | Series (names of `storyboards/series.yaml`) and chapters to build, all by default |
-| `--output-folder` | Folder of the videos and of the index page (default `TUTORIAL_BUILDER_OUTPUT`, else `output_folder` of the project) |
-| `--cache-folder` | Folder of the caches (default `TUTORIAL_BUILDER_CACHE`, else `cache_folder` of the project) |
+| `--series`, `--chapters` | Series (names of `storyboards/series.yaml`) and chapters to build, all by default; a chapter not built is taken from the chapter videos of the cache, and the build stops before the videos when one of them was never built |
+| `--output-folder` | Folder of the series videos and of the index page (default `TUTORIAL_BUILDER_OUTPUT`, else `output_folder` of the project) |
+| `--cache-folder` | Folder of the caches, chapter videos included (default `TUTORIAL_BUILDER_CACHE`, else `cache_folder` of the project) |
 | `--experiments-folder` | Folder of the real runs (default `TUTORIAL_BUILDER_EXPERIMENTS`, else `experiments_folder` of the project) |
 | `--repository-python` | Python of the repository environment (default `TUTORIAL_BUILDER_REPOSITORY_PYTHON`, else `repository_python` of the project) |
 | `--chrome-executable` | Chrome capturing the HTML scenes |
@@ -124,20 +127,30 @@ The steps of a build, each stopping it on a problem:
 1. **Figures**: the figure scripts of the series named by the storyboards (`figures:` key) run with the repository Python on the CPU, writing their PNG files and `facts.json` (the numbers the narration quotes) into the cache. They come first so that the next step reads the facts of this build: a fact added to a figure script exists only once its figures are made again. `--check-references` and `--skip-figures` make none.
 2. **Reference check**: every storyboard is loaded, which reads every configuration and code excerpt it quotes, checks every highlight pattern and fills every fact, then the file and function of every scene chip, the modules and configurations of the terminal commands and the `references` of the storyboard are looked up. All the problems of all the storyboards are listed at once.
 3. **Previews**: one settled frame per sentence and contact sheets, in `<cache>/previews/<number>_<series>/<storyboard>/`, with a layout check: captions longer than three lines, texts of HTML scenes out of their card or overlapping.
-4. **Videos**: the narration of every sentence (read from the cache when its spoken text, voice and pace did not change), the frames, the MP4 file, the SubRip subtitles and the record of the chapter (`<name>.json`).
-5. **Narration check**: the audio transcribed by faster-whisper and compared with the script, word by word.
-6. **Report and index**: `verification_report.md` (word error rate of every chapter, flagged above 5 %, and every difference; the numbers written one way and heard the other, the British spellings heard in American and the words heard split or joined are spelling differences, left out of the rate) and `index.html` (every chapter with its player, WebVTT subtitles, scenes as timestamps and recap) in the output folder.
+4. **Chapter videos**: first, every chapter of the series built must have a video, made now or kept in `<cache>/chapter_videos/<number>_<series>/`, else the build stops naming the missing chapters; then for every chapter built, the narration of every sentence (read from the cache when its spoken text, voice and pace did not change), the frames, the MP4 file, the SubRip subtitles and the record of the chapter (`<output_name>.json`), in `<cache>/chapter_videos/<number>_<series>/`.
+5. **Narration check**: the audio of every chapter video transcribed by faster-whisper and compared with the script, word by word.
+6. **Series videos**: all the chapters of every series built, in chapter order, joined into `<series>.mp4` of the output folder (`series_video.py`): the streams copied by the ffmpeg concat demuxer when the chapters share their encoding, else re-encoded; one MP4 chapter marker per chapter titled with its title; the SubRip and WebVTT subtitles of the chapters shifted to their start; and the record of the series (`<series>.json`: chapters, start times, durations, scenes, recaps and narration checks).
+7. **Report and index**: `verification_report.md` (the series videos with the start of every chapter, then the word error rate of every chapter built, flagged above 5 %, and every difference; the numbers written one way and heard the other, the British spellings heard in American and the words heard split or joined are spelling differences, left out of the rate) and `index.html` (every series with its player, its WebVTT subtitles, and its chapters as timestamps seeking the player, with their scenes and recap) in the output folder.
 
 The output folder, movable as it is:
 
 ```text
 <output folder>/
-├── index.html                  # Every series and chapter, with players and scene timestamps
-├── verification_report.md      # Narration check of every chapter built (and its JSON version)
+├── index.html                  # Every series with its player, chapter and scene timestamps
+├── verification_report.md      # Series videos, narration check of every chapter built (and its JSON version)
 └── <number>_<series>/          # 01_foundations, numbered in the order of storyboards/series.yaml
-    ├── <chapter>.mp4           # The video, 1920 x 1080, H.264 and AAC
-    ├── <chapter>.srt / .vtt    # Its subtitles
-    └── <chapter>.json          # Its record: scenes, sentences and their times
+    ├── <series>.mp4            # The video of the series, 1920 x 1080, H.264 and AAC, one chapter marker per chapter
+    ├── <series>.srt / .vtt     # Its subtitles
+    └── <series>.json           # Its record: chapters with their start, duration, scenes, recap and narration check
+```
+
+Should a single chapter be needed on its own, its video stays in the cache, with its subtitles and its record (scenes,
+sentences and their times):
+
+```text
+<cache folder>/chapter_videos/<number>_<series>/
+├── <output_name>.mp4 / .srt / .json   # One set per chapter, joined into the series video
+└── <series>_chapters.txt, <series>_concat.txt, <series>_ffmpeg.log   # Chapter markers, list and messages of the join
 ```
 
 ## Updating The Tutorials
@@ -161,7 +174,7 @@ The keys of a storyboard:
 |---|---|
 | `series`, `series_title` | Folder of the series and its title in the title bar |
 | `chapter`, `title` | Number and title of the chapter |
-| `output_name` | Name of the video files |
+| `output_name` | Name of the chapter video files in the cache, joined into the video of the series |
 | `pace`, `voice` | Pace of the narration (1.0, the natural speed of the voice) and its voice (`{name: af_heart, language: en-us}`) |
 | `figures` | Figure series whose figures and facts the chapter uses |
 | `references` | Files, or `file · Class.method` and `file · Yaml.key` names, checked to exist |
@@ -250,8 +263,9 @@ In case a build stops or crawls, the usual causes:
 - **Frames or figures take seconds each and the build uses its CPU in the kernel**: the transparent huge pages of numpy and PyTorch with fragmented memory; the launcher sets `NUMPY_MADVISE_HUGEPAGE=0` and `THP_MEM_ALLOC_ENABLE=0` (the figure scripts get both too), run the build through it.
 - **No Chrome**: install one, or run `uv run --project tutorials playwright install chromium`.
 - **A figure script stops on a missing run**: the message quotes how the run was trained (`tutorial_sources.yaml`).
+- **"Chapters without a video in the cache, needed by the video of their series"**: a build of some chapters of a series whose other chapters were never built, or built with another `--cache-folder`; build the whole series once (`--series <series>`).
 - **`No TUTORIAL_BUILDER_REPOSITORY_ROOT in the environment`**: a figure script was run on its own; run `tutorials/build_tutorials.sh --series <series> --figures-only`.
-- **Several checkouts of one project (a git worktree) share its cache**: the launcher of a worktree builds the storyboards of that worktree (`--project` is its own folder), but writes its figures into the same `cache_folder`; give it a scratch `--cache-folder` so that the cache of the main checkout keeps its figures.
+- **Several checkouts of one project (a git worktree) share its cache**: the launcher of a worktree builds the storyboards of that worktree (`--project` is its own folder), but writes its figures into the same `cache_folder`; give it a scratch `--cache-folder` so that the cache of the main checkout keeps its figures. A scratch cache holds no chapter video yet, so build whole series there (`--series` without `--chapters`).
 
 ## Updating The Builder
 After a change of this repository, a project takes it by moving its tag:
