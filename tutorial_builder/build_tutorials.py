@@ -4,8 +4,9 @@ rebuilding the tutorial videos of a project from its storyboards, its repository
 stopping the build on a problem: the figures and facts of the runs made by the figure scripts of the project in the
 repository environment, the reference check
 of the storyboards against the repository and those facts (reference_check.py), the previews with their layout check
-(previews.py), the videos (video_encoding.py), the check of their narration by speech recognition
-(transcription_check.py), then the verification report and the index page (index_page.py) of the output folder.
+(previews.py), the chapter videos (video_encoding.py, in the cache), the check of their narration by speech recognition
+(transcription_check.py), the join of every chapter of every series built into the one video of the series
+(series_video.py), then the verification report and the index page (index_page.py) of the output folder.
 Options select the series and chapters and stop after a step, so that a storyboard can be edited and previewed in
 seconds.
 """
@@ -21,10 +22,11 @@ from typing import Any, Dict, List
 
 import yaml
 
-from tutorial_builder.index_page import write_index_page
+from tutorial_builder.index_page import format_duration, write_index_page
 from tutorial_builder.model_files import ensure_model_files
 from tutorial_builder.previews import render_storyboard_previews
 from tutorial_builder.reference_check import check_storyboard_references
+from tutorial_builder.series_video import find_missing_chapter_videos, join_series_video
 from tutorial_builder.figure_context import REPOSITORY_ROOT_VARIABLE, SOURCES_FILE_VARIABLE, THREADS_VARIABLE
 from tutorial_builder.settings import PACKAGE_FOLDER, PROCESS_NICENESS, BuildSettings, create_build_settings
 from tutorial_builder.storyboard_loading import list_storyboards
@@ -49,13 +51,14 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument("--series", nargs="+", default=None,
                         help="Series to build (names of the series.yaml of the storyboards), every series by default.")
     parser.add_argument("--chapters", nargs="+", type=int, default=None,
-                        help="Chapters to build within the series, every chapter by default.")
+                        help="Chapters to build within the series, every chapter by default; the other chapters of "
+                             "the series video are taken from the chapter videos of the cache.")
     parser.add_argument("--output-folder", default=None,
-                        help="Folder receiving the videos and the index page (default TUTORIAL_BUILDER_OUTPUT, else "
-                             "output_folder of the project).")
+                        help="Folder receiving the series videos and the index page (default "
+                             "TUTORIAL_BUILDER_OUTPUT, else output_folder of the project).")
     parser.add_argument("--cache-folder", default=None,
-                        help="Folder of the models, narration, figures and previews (default TUTORIAL_BUILDER_CACHE, "
-                             "else cache_folder of the project).")
+                        help="Folder of the models, narration, figures, previews and chapter videos (default "
+                             "TUTORIAL_BUILDER_CACHE, else cache_folder of the project).")
     parser.add_argument("--experiments-folder", default=None,
                         help="Folder of the real runs read by the figures (default TUTORIAL_BUILDER_EXPERIMENTS, else "
                              "experiments_folder of the project, in the repository).")
@@ -163,28 +166,47 @@ def make_series_figures(figure_series: List[str], settings: BuildSettings, force
         subprocess.run(args=command, cwd=settings.repository_root, env=environment, check=True)
 
 
-def write_verification_report(records: List[Dict[str, Any]], layout_problems: List[str],
-                              output_folder: Path) -> Path:
+def write_verification_report(records: List[Dict[str, Any]], series_records: List[Dict[str, Any]],
+                              layout_problems: List[str], output_folder: Path) -> Path:
     """
-    Writes the verification report of the build next to the videos: every chapter with its duration, the counts of its
-    cached and synthesized sentences and the check of its narration, flagged above WORD_ERROR_RATE_WARNING, and the
-    layout problems accepted by --allow-layout-problems.
+    Writes the verification report of the build next to the videos: the video of every series joined, then every
+    chapter built with its duration, the counts of its cached and synthesized sentences and the check of its narration
+    (made per chapter), flagged above WORD_ERROR_RATE_WARNING, and the layout problems accepted by
+    --allow-layout-problems.
 
     Args:
         records (List[Dict[str, Any]]): The records of the chapters built.
+        series_records (List[Dict[str, Any]]): The records of the series videos joined, from join_series_video.
         layout_problems (List[str]): The layout problems of the previews.
         output_folder (Path): The output folder.
 
     Returns:
         Path: The Markdown report, written with its JSON version.
     """
-    lines = ["# Tutorial build verification", "", "| Chapter | Duration | Sentences synthesized | Word error rate "
-             "(spelling differences excluded) | Flag |", "|---|---|---|---|---|"]
+    lines = ["# Tutorial build verification", "", "## Series videos", "",
+             "| Series | Video | Duration | Chapters |", "|---|---|---|---|"]
+    for series_record in series_records:
+        chapter_titles = ", ".join(f"{chapter['chapter']}. {chapter['title']} "
+                                   f"({format_duration(seconds=chapter['start'])})"
+                                   for chapter in series_record["chapters"])
+        lines.append(f"| {series_record['title']} | {series_record['series_folder']}/{series_record['video']} | "
+                     f"{format_duration(seconds=series_record['duration'])} | {chapter_titles} |")
+
+    # Chapters built by this build, each with the narration check of its own video and its start in the series video
+    chapter_starts = {(series_record["series_folder"], chapter["output_name"]): chapter["start"]
+                      for series_record in series_records for chapter in series_record["chapters"]}
+    lines += ["", "## Chapters built", "", "The narration is checked on the video of every chapter, before the join "
+              "into the video of its series, where the chapter starts at the time of the second column.", "",
+              "| Chapter | Start in the series video | Duration | Sentences synthesized | Word error rate "
+              "(spelling differences excluded) | Flag |", "|---|---|---|---|---|---|"]
     for record in records:
+        chapter_start = chapter_starts.get((record["series_folder"], record["output_name"]))
         check = record.get("narration_check")
         rate = check["word_error_rate_without_spellings"] if check else None
         flag = "check the narration" if rate is not None and rate > WORD_ERROR_RATE_WARNING else ""
-        lines.append(f"| {record['series']} {record['chapter']}: {record['title']} | {record['duration']:.0f} s | "
+        lines.append(f"| {record['series']} {record['chapter']}: {record['title']} | "
+                     f"{'not joined' if chapter_start is None else format_duration(seconds=chapter_start)} | "
+                     f"{format_duration(seconds=record['duration'])} | "
                      f"{record['sentence_counts']['synthesized']} of "
                      f"{sum(record['sentence_counts'].values())} | "
                      f"{'not checked' if rate is None else f'{rate:.1%}'} | {flag} |")
@@ -205,7 +227,10 @@ def write_verification_report(records: List[Dict[str, Any]], layout_problems: Li
         chapter_entry["narration_check"] = record.get("narration_check")
         chapter_entries.append(chapter_entry)
     (output_folder / "verification_report.json").write_text(
-        data=json.dumps(obj={"chapters": chapter_entries, "layout_problems": layout_problems}, indent=2),
+        data=json.dumps(obj={"series": [{key: series_record[key] for key in ("series", "title", "series_folder", "video",
+                                                                             "duration", "stream_copy")}
+                                        for series_record in series_records],
+                             "chapters": chapter_entries, "layout_problems": layout_problems}, indent=2),
         encoding="utf-8")
     return report_path
 
@@ -259,25 +284,41 @@ def main() -> None:
     if arguments.previews_only:
         return
 
-    # Videos, the narration of every one checked by speech recognition
+    # Every chapter of the series built needs a video for the join of its series: one never built and not built now
+    # stops the build before hours of encoding rather than at the join; the series of a storyboard is the name of its
+    # numbered folder (01_foundations) after the number, as list_storyboards found it
+    built_series = list(dict.fromkeys(storyboard_path.parent.name.split("_", 1)[1]
+                                      for storyboard_path in storyboard_paths))
+    missing_chapters = [f"{series_name}: {', '.join(missing)}" for series_name in built_series
+                        if (missing := find_missing_chapter_videos(series_name=series_name, settings=settings,
+                                                                   built_storyboard_paths=storyboard_paths))]
+    if missing_chapters:
+        print("\n".join(["Chapters without a video in the cache, needed by the video of their series: build them "
+                         "too (--chapters), or the whole series:"] + missing_chapters))
+        sys.exit(1)
+
+    # Chapter videos in the cache, the narration of every one checked by speech recognition
     model_folders = ensure_model_files(model_folder=settings.model_folder)
     records = []
     for storyboard_path in storyboard_paths:
         record = make_video(storyboard_path=storyboard_path, settings=settings)
         if not arguments.skip_transcription:
             record["narration_check"] = check_video_narration(
-                video_path=settings.output_folder / record["series_folder"] / record["video"], record=record,
+                video_path=settings.chapter_videos_folder / record["series_folder"] / record["video"], record=record,
                 whisper_folder=model_folders["faster-whisper-base.en"], thread_count=settings.thread_count)
-            (settings.output_folder / record["series_folder"] / f"{record['output_name']}.json").write_text(
+            (settings.chapter_videos_folder / record["series_folder"] / f"{record['output_name']}.json").write_text(
                 data=json.dumps(obj=record, indent=2), encoding="utf-8")
             print(f"Narration of {record['output_name']}: word error rate "
                   f"{record['narration_check']['word_error_rate_without_spellings']:.1%} without the spelling "
                   f"differences")
         records.append(record)
 
+    # One video per series built, joining all its chapters, the ones of this build and the cached ones
+    series_records = [join_series_video(series_name=series_name, settings=settings) for series_name in built_series]
+
     # Verification report and index page of the output folder
-    report_path = write_verification_report(records=records, layout_problems=layout_problems,
-                                            output_folder=settings.output_folder)
+    report_path = write_verification_report(records=records, series_records=series_records,
+                                            layout_problems=layout_problems, output_folder=settings.output_folder)
     index_path = write_index_page(settings=settings)
     print(f"Verification report {report_path}, index page {index_path}")
 

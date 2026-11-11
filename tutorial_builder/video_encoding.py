@@ -1,9 +1,10 @@
 """
-Making of one tutorial video from its storyboard: the narration read from the cache or synthesized (narration.py), the
-timeline of its sentences, the frames (frame_generation.py, with the HTML scenes captured by animation_rendering.py)
-encoded with the narration into an MP4 file by the static ffmpeg of imageio-ffmpeg, the SubRip subtitles and a JSON
-record of the chapter (its scenes, sentences and times) next to it in the output folder. The record feeds the index
-page (index_page.py) and the checks of the build (transcription_check.py).
+Making of the video of one chapter from its storyboard: the narration read from the cache or synthesized
+(narration.py), the timeline of its sentences, the frames (frame_generation.py, with the HTML scenes captured by
+animation_rendering.py) encoded with the narration into an MP4 file by the static ffmpeg of imageio-ffmpeg, the SubRip
+subtitles and a JSON record of the chapter (its scenes, sentences and times) next to it in the chapter videos folder of
+the cache. The record feeds the narration check of the build (transcription_check.py), then series_video.py joins the
+chapters of a series into the one video of the output folder.
 """
 
 import contextlib
@@ -65,8 +66,9 @@ def encode_video(frames: Iterator[numpy.ndarray], narration_path: Path, video_pa
 
 def make_video(storyboard_path: Path, settings: BuildSettings) -> Dict[str, Any]:
     """
-    Makes the video of a storyboard into the output folder: the narration (cached sentences reused), its WAV track,
-    the subtitles, the frames encoded with the narration, and the record of the chapter.
+    Makes the video of a storyboard into the chapter videos folder of the cache, where join_series_video of
+    series_video.py finds it: the narration (cached sentences reused), its WAV track, the subtitles, the frames encoded
+    with the narration, and the record of the chapter.
 
     Args:
         storyboard_path (Path): The YAML storyboard.
@@ -89,7 +91,7 @@ def make_video(storyboard_path: Path, settings: BuildSettings) -> Dict[str, Any]
 
     # Narration track and subtitles next to the video, then the frames encoded with the narration, the HTML scenes
     # captured by one Chrome page opened for the whole video
-    series_folder = settings.output_folder / storyboard["series_folder"]
+    series_folder = settings.chapter_videos_folder / storyboard["series_folder"]
     series_folder.mkdir(parents=True, exist_ok=True)
     output_name = storyboard["output_name"]
     narration_path = settings.cache_folder / "tracks" / f"{output_name}_narration.wav"
@@ -105,7 +107,7 @@ def make_video(storyboard_path: Path, settings: BuildSettings) -> Dict[str, Any]
                      log_path=settings.cache_folder / "tracks" / f"{output_name}_ffmpeg.log",
                      thread_count=settings.thread_count)
 
-    # Record of the chapter, read by the index page and the transcription check
+    # Record of the chapter, read by the transcription check and by the join of the series video
     record = {"series": storyboard["series"], "series_folder": storyboard["series_folder"],
               "series_title": storyboard["series_title"],
               "chapter": storyboard["chapter"], "title": storyboard["title"], "output_name": output_name,

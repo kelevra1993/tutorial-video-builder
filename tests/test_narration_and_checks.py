@@ -1,8 +1,8 @@
 """
 Tests of the narration and of the checks of the tutorial build: the timeline of the sentences (tutorial_builder/
 narration.py), the cache key of a synthesized sentence, the WAV files of the narration cache, the comparison of the
-transcribed narration with its script (transcription_check.py), and the index page of the output folder
-(index_page.py), with the WebVTT subtitles it writes, and the palette shared by the frames and the HTML scenes.
+transcribed narration with its script (transcription_check.py), the index page of the output folder (index_page.py),
+one player per series video with its chapters, and the palette shared by the frames and the HTML scenes.
 """
 
 import json
@@ -137,29 +137,35 @@ def test_transcription_comparison_counts_word_spellings_apart() -> None:
     assert spelling_free_rate == 1 / 7
 
 
-def test_index_page_lists_the_chapters(tmp_path: Path) -> None:
+def test_index_page_lists_the_series_videos(tmp_path: Path) -> None:
     """
-    Verifies that the index page lists a built chapter of a known series with its player, its scene timestamps and its
-    recap, and writes its WebVTT subtitles.
+    Verifies that the index page shows a joined series of a known series with one player, its WebVTT subtitles, its
+    chapters as timestamps seeking to their start, the scenes of every chapter at their time in the series video and
+    their recaps, and leaves out a series never joined.
     """
     series_folder = tmp_path / "01_foundations"
     series_folder.mkdir()
-    record = {"series": "foundations", "series_folder": "01_foundations", "chapter": 1, "title": "The repository and a first run",
-              "output_name": "foundations_01", "video": "foundations_01.mp4", "subtitles": "foundations_01.srt",
-              "duration": 75.0, "summary": [{"text": "Iterations, not epochs"}],
-              "scenes": [{"title": "Ten tasks", "start": 4.5, "code_reference": "example_package/main.py · main",
-                          "sentences": [{"text": "First sentence.", "start": 5.0, "end": 7.25}]}]}
-    (series_folder / "foundations_01.json").write_text(data=json.dumps(obj=record), encoding="utf-8")
+    series_record = {"series": "foundations", "series_folder": "01_foundations", "title": "Foundations",
+                     "description": "", "video": "foundations.mp4", "subtitles": "foundations.srt",
+                     "web_subtitles": "foundations.vtt", "duration": 140.0, "stream_copy": True,
+                     "chapters": [{"chapter": 1, "title": "The repository and a first run", "start": 0.0,
+                                   "duration": 75.0, "summary": [{"text": "Iterations, not epochs"}],
+                                   "scenes": [{"title": "Ten tasks", "start": 4.5,
+                                               "code_reference": "example_package/main.py · main"}]},
+                                  {"chapter": 2, "title": "The data", "start": 75.0, "duration": 65.0, "summary": [],
+                                   "scenes": [{"title": "Folders", "start": 80.25, "code_reference": None}]}]}
+    (series_folder / "foundations.json").write_text(data=json.dumps(obj=series_record), encoding="utf-8")
 
     settings = create_build_settings(project_path=str(FIXTURE_PROJECT_PATH), output_folder=str(tmp_path),
                                      cache_folder=str(tmp_path / "cache"), experiments_folder=None,
                                      repository_python=None, chrome_executable=None, thread_count=None)
     index_text = write_index_page(settings=settings).read_text(encoding="utf-8")
     assert "<h1>Fixture Project — tutorials</h1>" in index_text
-    assert "The repository and a first run" in index_text and 'data-seek="4.50"' in index_text
-    assert "Iterations, not epochs" in index_text and "01_foundations/foundations_01.mp4" in index_text
-    assert (series_folder / "foundations_01.vtt").read_text(encoding="utf-8").splitlines()[2:4] == [
-        "00:00:05.000 --> 00:00:07.250", "First sentence."]
+    assert index_text.count("<video ") == 1 and 'src="01_foundations/foundations.mp4"' in index_text
+    assert 'src="01_foundations/foundations.vtt"' in index_text and "2 chapters, 2:20." in index_text
+    assert 'data-seek="75.00">1:15</button><span class="number">2</span>The data' in index_text
+    assert 'data-seek="4.50"' in index_text and 'data-seek="80.25"' in index_text
+    assert "Iterations, not epochs" in index_text and "Smoke Test" not in index_text
 
 
 def test_html_scene_colours_match_the_frame_colours() -> None:

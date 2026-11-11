@@ -287,19 +287,21 @@ def build_timeline(scenes: List[Dict[str, Any]], sentence_audio: List[List[numpy
     return timeline, narration, number_frames
 
 
-def format_subtitle_time(seconds: float) -> str:
+def format_subtitle_time(seconds: float, decimal_separator: str = ",") -> str:
     """
-    Formats a time of the video as a SubRip timestamp, hours:minutes:seconds,milliseconds.
+    Formats a time of the video as a subtitle timestamp, hours:minutes:seconds,milliseconds for the SubRip files of the
+    chapters and of the series videos, hours:minutes:seconds.milliseconds for the WebVTT files the index page plays.
 
     Args:
         seconds (float): The time in seconds.
+        decimal_separator (str): The separator of the milliseconds, a comma for SubRip, a period for WebVTT.
 
     Returns:
         str: The timestamp.
     """
     milliseconds = round(seconds * 1000)
-    return (f"{milliseconds // 3600000:02d}:{milliseconds // 60000 % 60:02d}:{milliseconds // 1000 % 60:02d},"
-            f"{milliseconds % 1000:03d}")
+    return (f"{milliseconds // 3600000:02d}:{milliseconds // 60000 % 60:02d}:{milliseconds // 1000 % 60:02d}"
+            f"{decimal_separator}{milliseconds % 1000:03d}")
 
 
 def write_subtitles(timeline: List[Dict[str, Any]], subtitles_path: Path) -> None:

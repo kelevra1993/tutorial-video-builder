@@ -55,8 +55,10 @@ class BuildSettings:
         repository_root (Path): The repository whose code and configurations the storyboards quote.
         terminal_title (str): The title bar of the terminal windows drawn by the terminal scenes.
         figures_module (str): The module of the repository making the figures of one series, run with python -m.
-        output_folder (Path): The folder receiving the videos, their subtitles, the verification report and the index.
-        cache_folder (Path): The folder keeping the downloaded models, the narration of every sentence and the figures.
+        output_folder (Path): The folder receiving the video of every series, its subtitles, the verification report and
+            the index.
+        cache_folder (Path): The folder keeping the downloaded models, the narration of every sentence, the figures and
+            the videos of the chapters joined into the series videos.
         experiments_folder (Path): The folder of the real runs read by the figure scripts.
         repository_python (Path): The Python of the repository environment, running the figure scripts.
         chrome_executable (Optional[Path]): The Chrome capturing the HTML scenes, None for the Chromium of Playwright.
@@ -133,6 +135,18 @@ class BuildSettings:
             Path: The figures folder of the cache.
         """
         return self.cache_folder / "figures"
+
+    @property
+    def chapter_videos_folder(self) -> Path:
+        """
+        Gives the folder of the chapter videos, one subfolder per series (01_foundations) with the MP4 file, SubRip
+        subtitles and record of every chapter built, kept between builds so that the video of a series can be joined
+        again after a build of some of its chapters only.
+
+        Returns:
+            Path: The chapter videos folder of the cache.
+        """
+        return self.cache_folder / "chapter_videos"
 
 
 def find_project_file(requested_path: Optional[str]) -> Path:
