@@ -1,16 +1,21 @@
 """
-Generation of the frames of a tutorial video from its loaded storyboard and the timeline of its narration: at every
-frame, the scene of that moment is drawn in its state (the camera of a figure between two views, a curve being
-uncovered, a command being typed, an HTML scene captured at that time), faded from the previous sentence of its scene,
-crossfaded from the previous scene, with the caption of the sentence spoken and the progress bar. A frame where nothing
-moves is drawn once per sentence and reused. The frames go to video_encoding.py; previews.py draws one settled frame per
+Generation of the frames of a tutorial video, one scene at a time, from its loaded storyboard and the timing of the
+scene counted from its own start: at every frame, the scene is drawn in its state (the camera of a figure between two
+views, a curve being uncovered, a command being typed, an HTML scene captured at that time), faded from the previous
+sentence of the scene, crossfaded from the last frame of the previous scene, with the caption of the sentence spoken and
+the progress bar. A frame where nothing moves is drawn once per sentence and reused. The frames of a scene depend only
+on what its fingerprint holds (scene_fingerprints.py), so that video_encoding.py encodes every scene into its own
+segment of the scene cache and reuses it while its fingerprint does not change; previews.py draws one settled frame per
 sentence with the same functions.
 """
+
+import hashlib
+import math
 
 import numpy
 
 from PIL import Image, ImageFont
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, Optional
 
 from tutorial_builder.animation_rendering import HtmlSceneCapture
 from tutorial_builder.layout import (ACCENT_COLOUR, CAPTION_BAND_HEIGHT, CAPTION_TOP, CONTENT_MARGIN, CONTENT_TOP,
@@ -22,9 +27,10 @@ from tutorial_builder.scene_rendering import (compute_typing_schedule, find_sent
                                               render_text_panel, render_title_card, smooth_step)
 
 # Fades between two scenes and at both ends of the video, and over the start of a new sentence of a scene, eased at
-# both ends by smooth_step
+# both ends by smooth_step; the frames of the fade to black, past which a later frame no longer changes a scene
 CROSSFADE_SECONDS = 0.5
 SENTENCE_FADE_SECONDS = 0.35
+CROSSFADE_FRAMES = math.ceil(CROSSFADE_SECONDS * FRAMES_PER_SECOND)
 
 # Duration of a camera move between two views of a figure
 CAMERA_MOVE_SECONDS = 0.9
@@ -62,8 +68,9 @@ def compute_content_state(scene: Dict[str, Any], scene_timing: Dict[str, Any], f
 
     Args:
         scene (Dict[str, Any]): The scene.
-        scene_timing (Dict[str, Any]): The start and end of the scene and of its sentences, from build_timeline.
-        frame_time (float): The time of the frame in the video.
+        scene_timing (Dict[str, Any]): The start and end of the scene and of its sentences from the start of the
+            scene, from make_scene_local_timing.
+        frame_time (float): The time of the frame from the start of the scene.
         active_sentence_index (int): The sentence being spoken, or last spoken, -1 before the first one.
 
     Returns:
@@ -154,11 +161,11 @@ def compose_html_frame(series_label: str, scene: Dict[str, Any], fonts: Dict[str
 
 def find_active_sentence(scene_timing: Dict[str, Any], frame_time: float) -> int:
     """
-    Gives the sentence of a scene being spoken, or last spoken, at a time of the video.
+    Gives the sentence of a scene being spoken, or last spoken, at a time of the scene.
 
     Args:
-        scene_timing (Dict[str, Any]): The timing of the scene, from build_timeline.
-        frame_time (float): The time of the frame.
+        scene_timing (Dict[str, Any]): The timing of the scene from its start, from make_scene_local_timing.
+        frame_time (float): The time of the frame from the start of the scene.
 
     Returns:
         int: The index of the sentence, -1 before the first one.
@@ -168,60 +175,88 @@ def find_active_sentence(scene_timing: Dict[str, Any], frame_time: float) -> int
     return started_sentences[-1] if started_sentences else -1
 
 
-def generate_frames(storyboard: Dict[str, Any], timeline: List[Dict[str, Any]],
-                    fonts: Dict[str, ImageFont.FreeTypeFont], number_frames: int,
-                    html_capture: Optional[HtmlSceneCapture]) -> Iterator[numpy.ndarray]:
+def create_black_frame() -> numpy.ndarray:
     """
-    Yields every frame of the video in order: the frame of the current scene (drawn once per spoken sentence while
-    nothing moves, at every frame for a terminal and while a camera, a reveal or an HTML element moves), a fade from
-    the content of the previous sentence when a sentence starts (unless the camera moves, or the scene is an HTML
-    scene, which eases its own changes), the caption band of the sentence spoken or last spoken in the scene, a
-    crossfade from the previous scene (from black for the first one), a fade to black at the end, and the progress bar.
+    Gives the black frame the first scene of a video fades in from, as every other scene crossfades from the last
+    frame of the scene before it.
+
+    Returns:
+        numpy.ndarray: The [VIDEO_HEIGHT, VIDEO_WIDTH, 3] uint8 black frame.
+    """
+    return numpy.zeros(shape=(VIDEO_HEIGHT, VIDEO_WIDTH, 3), dtype=numpy.uint8)
+
+
+def compute_frame_digest(frame: numpy.ndarray) -> str:
+    """
+    Gives the SHA-256 of a frame as the next scene crossfades from it, the incoming frame of the fingerprint of that
+    scene (scene_fingerprints.py): the rows of the progress bar are left out, generate_scene_frames drawing its own bar
+    over them after the crossfade, so that a scene is reused when only the bar of the frame before it changed.
 
     Args:
-        storyboard (Dict[str, Any]): The loaded storyboard, with its series label, pace and scenes.
-        timeline (List[Dict[str, Any]]): The scenes of build_timeline.
+        frame (numpy.ndarray): The [VIDEO_HEIGHT, VIDEO_WIDTH, 3] uint8 frame.
+
+    Returns:
+        str: The hexadecimal digest.
+    """
+    visible_rows = numpy.ascontiguousarray(a=frame[:VIDEO_HEIGHT - PROGRESS_BAR_HEIGHT])
+    return hashlib.sha256(f"{visible_rows.shape} {visible_rows.dtype} ".encode(encoding="utf-8") +
+                          visible_rows.tobytes()).hexdigest()
+
+
+def generate_scene_frames(series_label: str, scene: Dict[str, Any], scene_timing: Dict[str, Any], pace: float,
+                          scene_index: int, scene_count: int, frames_after_scene: int, incoming_frame: numpy.ndarray,
+                          fonts: Dict[str, ImageFont.FreeTypeFont], html_capture: Optional[HtmlSceneCapture],
+                          context: str) -> Iterator[numpy.ndarray]:
+    """
+    Yields every frame of one scene in order, drawn from the timing of the scene counted from its own start, so that
+    the frames depend only on what the fingerprint of the scene holds (scene_fingerprints.py): the scene, its timing,
+    the pace, the series label, its place in the chapter (the progress bar, the fade to black) and the frame it
+    crossfades from. The scene cache keeps these frames as one video segment and video_encoding.py joins the segments
+    of a chapter. The frame of the scene is drawn once per spoken sentence while nothing moves, at every frame for a
+    terminal and while a camera, a reveal or an HTML element moves, faded from the content of the previous sentence
+    when a sentence starts (unless the camera moves, or the scene is an HTML scene, which eases its own changes), under
+    the caption band of the sentence spoken or last spoken, crossfaded from the incoming frame over its first half
+    second, faded to black when the video ends within half a second, and above a progress bar filling scene by scene.
+
+    Args:
+        series_label (str): The series and chapter of the video, shown in the title bar.
+        scene (Dict[str, Any]): The scene of the loaded storyboard.
+        scene_timing (Dict[str, Any]): The timing of the scene from its start, from make_scene_local_timing.
+        pace (float): The pace of the storyboard, timing the typing of a terminal.
+        scene_index (int): The position of the scene in the chapter, from 0.
+        scene_count (int): The number of scenes of the chapter.
+        frames_after_scene (int): The frames of the video after this scene, clipped to CROSSFADE_FRAMES (no later frame
+            changes the fade to black); 0 for the last scene.
+        incoming_frame (numpy.ndarray): The last frame of the previous scene, or the black frame for the first one.
         fonts (Dict[str, ImageFont.FreeTypeFont]): The fonts of load_fonts.
-        number_frames (int): The number of frames of the video.
-        html_capture (Optional[HtmlSceneCapture]): The started capture of the HTML scenes, None when the storyboard
-            has none.
+        html_capture (Optional[HtmlSceneCapture]): The started capture of the HTML scenes, None when the scene is not an
+            HTML scene.
+        context (str): The chapter and scene, for the error messages.
 
     Yields:
         numpy.ndarray: The [VIDEO_HEIGHT, VIDEO_WIDTH, 3] uint8 frames.
     """
-    series_label = storyboard["series_label"]
-    scenes = storyboard["scenes"]
+    scene_frame_count = scene_timing["frame_count"]
     empty_band = numpy.asarray(a=render_caption_band(text=None, fonts=fonts))
-    previous_scene_frame = numpy.zeros(shape=(VIDEO_HEIGHT, VIDEO_WIDTH, 3), dtype=numpy.uint8)
-    last_frame = previous_scene_frame
-    scene_index = -1
-    total_seconds = number_frames / FRAMES_PER_SECOND
-    for frame_index in range(number_frames):
-        frame_time = frame_index / FRAMES_PER_SECOND
 
-        # Scene of the frame, and what is prepared on entering it: its terminal window and typing times, its HTML
-        # page, its caption bands, its still frames
-        while scene_index + 1 < len(scenes) and frame_time >= timeline[scene_index + 1]["start"]:
-            scene_index += 1
-            scene = scenes[scene_index]
-            context = f"{storyboard['output_name']}, scene {scene_index + 1} ({scene.get('title', scene['kind'])})"
-            if scene["kind"] == "terminal":
-                terminal_window = render_terminal_window(series_label=series_label, scene=scene, fonts=fonts)
-                typing_schedule = compute_typing_schedule(lines=scene["lines"], pace=storyboard["pace"])
-            if scene["kind"] == "html":
-                html_capture.load_scene(scene=scene, scene_timing=timeline[scene_index], context=context)
-            static_frames = {}
-            background_cache = {}
-            faded_sentence_index = -1
-            fade_source_frame = None
-            last_content_frame = None
-            caption_bands = [numpy.asarray(a=render_caption_band(text=sentence["text"], fonts=fonts))
-                             for sentence in timeline[scene_index]["sentences"]]
-            previous_scene_frame = last_frame
-        scene = scenes[scene_index]
-        scene_timing = timeline[scene_index]
-        elapsed_seconds = frame_time - scene_timing["start"]
-        active_sentence_index = find_active_sentence(scene_timing=scene_timing, frame_time=frame_time)
+    # What is prepared on entering the scene: its terminal window and typing times, its HTML page, its caption bands,
+    # its still frames
+    if scene["kind"] == "terminal":
+        terminal_window = render_terminal_window(series_label=series_label, scene=scene, fonts=fonts)
+        typing_schedule = compute_typing_schedule(lines=scene["lines"], pace=pace)
+    if scene["kind"] == "html":
+        html_capture.load_scene(scene=scene, scene_timing=scene_timing, context=context)
+    static_frames = {}
+    background_cache = {}
+    faded_sentence_index = -1
+    fade_source_frame = None
+    last_content_frame = None
+    caption_bands = [numpy.asarray(a=render_caption_band(text=sentence["text"], fonts=fonts))
+                     for sentence in scene_timing["sentences"]]
+    for frame_index in range(scene_frame_count):
+        # Time of the frame from the start of the scene
+        elapsed_seconds = frame_index / FRAMES_PER_SECOND
+        active_sentence_index = find_active_sentence(scene_timing=scene_timing, frame_time=elapsed_seconds)
         camera_moving = False
 
         # Content of the scene: a terminal typed at every frame, an HTML scene captured (once per sentence when still),
@@ -236,7 +271,7 @@ def generate_frames(storyboard: Dict[str, Any], timeline: List[Dict[str, Any]],
                                                           content_image=content_image,
                                                           background_cache=background_cache))
         else:
-            content_state = compute_content_state(scene=scene, scene_timing=scene_timing, frame_time=frame_time,
+            content_state = compute_content_state(scene=scene, scene_timing=scene_timing, frame_time=elapsed_seconds,
                                                   active_sentence_index=active_sentence_index)
             camera_moving = content_state["camera_moving"]
             if content_state["animating"]:
@@ -257,7 +292,7 @@ def generate_frames(storyboard: Dict[str, Any], timeline: List[Dict[str, Any]],
                 fade_source_frame = None if camera_moving else last_content_frame
                 faded_sentence_index = active_sentence_index
             if fade_source_frame is not None and active_sentence_index >= 0:
-                fade_seconds = frame_time - scene_timing["sentences"][active_sentence_index]["start"]
+                fade_seconds = elapsed_seconds - scene_timing["sentences"][active_sentence_index]["start"]
                 if fade_seconds < SENTENCE_FADE_SECONDS:
                     blend = smooth_step(progress=fade_seconds / SENTENCE_FADE_SECONDS)
                     frame = (fade_source_frame * (1.0 - blend) + frame * blend).astype(numpy.uint8)
@@ -267,16 +302,18 @@ def generate_frames(storyboard: Dict[str, Any], timeline: List[Dict[str, Any]],
         frame[CAPTION_TOP:CAPTION_TOP + CAPTION_BAND_HEIGHT] = \
             caption_bands[active_sentence_index] if active_sentence_index >= 0 else empty_band
 
-        # Crossfade from the previous scene, and fade to black over the last frames of the video
+        # Crossfade from the last frame of the previous scene, and fade to black over the last frames of the video
         if elapsed_seconds < CROSSFADE_SECONDS:
             blend = smooth_step(progress=elapsed_seconds / CROSSFADE_SECONDS)
-            frame = (previous_scene_frame * (1.0 - blend) + frame * blend).astype(numpy.uint8)
-        if total_seconds - frame_time < CROSSFADE_SECONDS:
-            frame = (frame * smooth_step(progress=(total_seconds - frame_time) / CROSSFADE_SECONDS)).astype(numpy.uint8)
+            frame = (incoming_frame * (1.0 - blend) + frame * blend).astype(numpy.uint8)
+        seconds_to_video_end = (scene_frame_count + frames_after_scene - frame_index) / FRAMES_PER_SECOND
+        if seconds_to_video_end < CROSSFADE_SECONDS:
+            frame = (frame * smooth_step(progress=seconds_to_video_end / CROSSFADE_SECONDS)).astype(numpy.uint8)
 
-        # Progress bar along the bottom edge
-        progress_width = round(VIDEO_WIDTH * (frame_index + 1) / number_frames)
+        # Progress bar along the bottom edge, every scene filling an equal share of it over its own frames, so that
+        # the bar of a scene does not depend on the length of the other scenes
+        progress_width = round(VIDEO_WIDTH * (scene_index * scene_frame_count + frame_index + 1) /
+                               (scene_count * scene_frame_count))
         frame[VIDEO_HEIGHT - PROGRESS_BAR_HEIGHT:, :] = PROGRESS_TRACK_COLOUR
         frame[VIDEO_HEIGHT - PROGRESS_BAR_HEIGHT:, :progress_width] = ACCENT_COLOUR
-        last_frame = frame
         yield frame

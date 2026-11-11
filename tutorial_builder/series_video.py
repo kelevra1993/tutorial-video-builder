@@ -7,7 +7,8 @@ demuxer copying the streams when the chapters share their encoding, else a re-en
 chapter, the SubRip and WebVTT subtitles of the chapters shifted to their start, and a JSON record of the series
 (chapters, start times, durations, scenes, recaps and narration checks) read by the index page (index_page.py) and the
 verification report (build_tutorials.py). A chapter of the series without a cached video stops the join, so that no
-series video silently lacks a chapter.
+series video silently lacks a chapter. A series whose chapters and record did not change since its last join (its join
+signature, made from the composition of every chapter in the scene cache) is kept without being joined again.
 """
 
 import json
@@ -19,10 +20,11 @@ import imageio_ffmpeg
 import yaml
 
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from tutorial_builder.layout import FRAMES_PER_SECOND, VIDEO_HEIGHT, VIDEO_WIDTH
 from tutorial_builder.narration import format_subtitle_time
+from tutorial_builder.scene_fingerprints import compute_file_digest, compute_text_digest
 from tutorial_builder.settings import BuildSettings
 from tutorial_builder.storyboard_loading import find_series_folder, list_storyboards
 
@@ -151,9 +153,10 @@ def concatenate_chapter_videos(video_paths: List[Path], durations: List[float], 
                                series_video_path: Path, log_path: Path, thread_count: int) -> bool:
     """
     Joins the chapter videos into the series video with the chapter markers of the metadata file: the concat demuxer
-    copies the streams when every chapter has the same encoding (the case of chapters made by encode_video), each
-    chapter placed at the end of the previous one by its recorded duration; otherwise every chapter is brought to the
-    size, frame rate and sample rate of the videos, cut to its duration and the whole re-encoded like encode_video does.
+    copies the streams when every chapter has the same encoding (the case of chapters joined from the segments of the
+    scene cache), each chapter placed at the end of the previous one by its recorded duration; otherwise every chapter
+    is brought to the size, frame rate and sample rate of the videos, cut to its duration and the whole re-encoded with
+    the settings of the segments and of the narration (scene_segments.py).
     The video is written under a temporary name and moved into place once complete.
 
     Args:
@@ -187,7 +190,7 @@ def concatenate_chapter_videos(video_paths: List[Path], durations: List[float], 
                    "-movflags", "+faststart", str(partial_path)]
     else:
         # Every chapter brought to the format of the videos and cut to its duration, the audio padded to it, then the
-        # chapters concatenated and encoded with the settings of encode_video
+        # chapters concatenated and encoded with the settings of the segments and of the narration
         input_arguments = []
         filter_parts = []
         for chapter_index, (video_path, duration) in enumerate(zip(video_paths, durations)):
@@ -245,6 +248,58 @@ def write_series_subtitles(chapter_records: List[Dict[str, Any]], chapter_starts
     web_subtitles_path.write_text(data="\n".join(web_cues), encoding="utf-8")
 
 
+def compute_join_signature(series_entry: Dict[str, Any], chapter_records: List[Dict[str, Any]]) -> Optional[str]:
+    """
+    Gives the signature of the join of a series: the code of this module, its entry of series.yaml and, for every
+    chapter in order, the composition of its video in the scene cache and every value of its record the series record
+    copies, so that a series whose signature matches its last join is kept as it is. A chapter recorded before the
+    scene cache has no composition, and its series is always joined again.
+
+    Args:
+        series_entry (Dict[str, Any]): The entry of the series in series.yaml (name, title, description).
+        chapter_records (List[Dict[str, Any]]): The records of the chapters, in chapter order.
+
+    Returns:
+        Optional[str]: The hexadecimal signature, None when a chapter has no composition.
+    """
+    if any("scene_cache" not in record for record in chapter_records):
+        return None
+
+    # Every chapter by the composition of its video and the values of its record copied into the series record
+    chapter_values = [{"composition": record["scene_cache"]["composition"],
+                       "narration_check": record.get("narration_check"),
+                       **{key: record[key] for key in ("chapter", "title", "output_name", "storyboard", "duration",
+                                                       "sentence_counts", "summary", "scenes")}}
+                      for record in chapter_records]
+    return compute_text_digest(value={"join_code": compute_file_digest(file_path=Path(__file__)),
+                                      "series": series_entry, "chapters": chapter_values})
+
+
+def find_kept_series_record(join_signature: Optional[str], output_series_folder: Path,
+                            series_name: str) -> Optional[Dict[str, Any]]:
+    """
+    Gives the record of the last join of a series when it can be kept: the same join signature, and its video, its
+    subtitles and its record still in the output folder.
+
+    Args:
+        join_signature (Optional[str]): The signature of compute_join_signature, None to join in any case.
+        output_series_folder (Path): The folder of the series in the output folder.
+        series_name (str): The name of the series.
+
+    Returns:
+        Optional[Dict[str, Any]]: The series record, None when the series must be joined.
+    """
+    record_path = output_series_folder / f"{series_name}.json"
+    if join_signature is None or not record_path.exists():
+        return None
+    series_record = json.loads(record_path.read_text(encoding="utf-8"))
+    if "join_signature" not in series_record or series_record["join_signature"] != join_signature:
+        return None
+    files_present = all((output_series_folder / series_record[key]).exists()
+                        for key in ("video", "subtitles", "web_subtitles"))
+    return series_record if files_present else None
+
+
 def join_series_video(series_name: str, settings: BuildSettings) -> Dict[str, Any]:
     """
     Joins every chapter of a series, in chapter order, into the video of the series in the output folder, with its
@@ -255,9 +310,10 @@ def join_series_video(series_name: str, settings: BuildSettings) -> Dict[str, An
         settings (BuildSettings): The settings of the build.
 
     Returns:
-        Dict[str, Any]: The record of the series: its name, folder, title, description, files and duration, and per
-            chapter its number, title, start and duration in the series video, its scenes at their times in the series
-            video, its recap, its sentence counts and its narration check.
+        Dict[str, Any]: The record of the series: its name, folder, title, description, files and duration, its join
+            signature, and per chapter its number, title, start and duration in the series video, its scenes at their
+            times in the series video, its recap, its sentence counts and its narration check (the record of the last
+            join when the series did not change since and was kept as it is).
 
     Raises:
         FileNotFoundError: If a chapter of the series has no video in the chapter videos folder of the cache.
@@ -283,8 +339,16 @@ def join_series_video(series_name: str, settings: BuildSettings) -> Dict[str, An
     series_entry = next(series for series in yaml.safe_load((settings.storyboards_folder / "series.yaml").read_text(
         encoding="utf-8"))["series"] if series["name"] == series_name)
 
-    # Chapter markers, joined video and subtitles in the folder of the series in the output folder
+    # A series whose chapters did not change since its last join is kept as it is
     output_series_folder = settings.output_folder / series_folder_name
+    join_signature = compute_join_signature(series_entry=series_entry, chapter_records=chapter_records)
+    kept_series_record = find_kept_series_record(join_signature=join_signature,
+                                                 output_series_folder=output_series_folder, series_name=series_name)
+    if kept_series_record is not None:
+        print(f"{output_series_folder / kept_series_record['video']}: unchanged, kept")
+        return kept_series_record
+
+    # Chapter markers, joined video and subtitles in the folder of the series in the output folder
     output_series_folder.mkdir(parents=True, exist_ok=True)
     work_folder = settings.chapter_videos_folder / series_folder_name
     metadata_path = work_folder / f"{series_name}_chapters.txt"
@@ -315,7 +379,8 @@ def join_series_video(series_name: str, settings: BuildSettings) -> Dict[str, An
     series_record = {"series": series_name, "series_folder": series_folder_name, "title": series_entry["title"],
                      "description": series_entry.get("description", ""), "video": series_video_path.name,
                      "subtitles": subtitles_path.name, "web_subtitles": web_subtitles_path.name,
-                     "duration": round(current_start, 3), "stream_copy": stream_copy, "chapters": chapter_entries}
+                     "duration": round(current_start, 3), "stream_copy": stream_copy,
+                     "join_signature": join_signature, "chapters": chapter_entries}
     (output_series_folder / f"{series_name}.json").write_text(data=json.dumps(obj=series_record, indent=2),
                                                               encoding="utf-8")
     print(f"{series_video_path}: {len(chapter_entries)} chapters, {series_record['duration']:.1f} s, streams "

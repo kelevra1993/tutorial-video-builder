@@ -10,7 +10,8 @@ figures_module: tutorials.figures.make_figures
 # One video per series and the index page, outside the repository; one folder per project, so that no build overwrites
 # another
 output_folder: ~/Data/tutorial_videos/my-repository
-# Models, narration of every sentence, figures, previews and the chapter videos joined into the series videos
+# Models, narration of every sentence, figures, previews, the scene segments reused from one build to the next, and
+# the chapter videos joined into the series videos
 cache_folder: ~/.cache/tutorial_builder/my-repository
 # Real runs read by the figure scripts, and Python of the repository environment running them, relative to the repository
 experiments_folder: experiments

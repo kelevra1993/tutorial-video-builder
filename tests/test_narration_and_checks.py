@@ -29,8 +29,9 @@ FIXTURE_PROJECT_PATH = Path(__file__).parent / "fixtures" / "project"
 def test_timeline_places_the_sentences_with_their_pauses() -> None:
     """
     Verifies that the timeline starts every scene with its lead, separates two sentences by the pause, ends the scene
-    with its tail, all divided by the pace, lengthens a pause by its hold_after, and writes every sentence into the
-    narration track at its start, the track as long as the frames.
+    with its tail, all divided by the pace, lengthens a pause by its hold_after, rounds the end of every scene up to
+    the next frame so that the next scene starts on a frame, keeps the times of the sentences in their scene, and
+    writes every sentence into the narration track at its start, the track as long as the frames.
     """
     sample_rate = 1000
     pace = 2.0
@@ -45,10 +46,17 @@ def test_timeline_places_the_sentences_with_their_pauses() -> None:
     second_start = first_start + 0.5 + SENTENCE_PAUSE_SECONDS / pace + 1.0
     assert timeline[0]["sentences"][0]["start"] == first_start
     assert abs(timeline[0]["sentences"][1]["start"] - second_start) < 1e-9
-    assert abs(timeline[0]["end"] - (second_start + 0.25 + SCENE_TAIL_SECONDS / pace)) < 1e-9
-    assert timeline[1]["start"] == timeline[0]["end"]
+
+    # The first scene ends on the frame following the end of its tail, where the second scene starts
+    first_scene_frames = int(numpy.ceil((second_start + 0.25 + SCENE_TAIL_SECONDS / pace) * FRAMES_PER_SECOND))
+    assert timeline[0]["frame_count"] == first_scene_frames and timeline[1]["first_frame"] == first_scene_frames
+    assert timeline[1]["start"] == timeline[0]["end"] == first_scene_frames / FRAMES_PER_SECOND
+    assert timeline[1]["sentences"][0]["start_in_scene"] == first_start
+    assert abs(timeline[1]["sentences"][0]["start"] - (timeline[1]["start"] + first_start)) < 1e-9
+    assert number_frames == timeline[0]["frame_count"] + timeline[1]["frame_count"]
     assert number_frames == int(numpy.ceil(timeline[1]["end"] * FRAMES_PER_SECOND))
     assert narration[round(second_start * sample_rate)] == 2
+    assert narration[round(timeline[1]["sentences"][0]["start"] * sample_rate)] == 3
     assert len(narration) == round(number_frames / FRAMES_PER_SECOND * sample_rate)
 
 

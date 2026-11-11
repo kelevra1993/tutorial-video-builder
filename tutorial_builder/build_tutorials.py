@@ -4,11 +4,12 @@ rebuilding the tutorial videos of a project from its storyboards, its repository
 stopping the build on a problem: the figures and facts of the runs made by the figure scripts of the project in the
 repository environment, the reference check
 of the storyboards against the repository and those facts (reference_check.py), the previews with their layout check
-(previews.py), the chapter videos (video_encoding.py, in the cache), the check of their narration by speech recognition
-(transcription_check.py), the join of every chapter of every series built into the one video of the series
-(series_video.py), then the verification report and the index page (index_page.py) of the output folder.
-Options select the series and chapters and stop after a step, so that a storyboard can be edited and previewed in
-seconds.
+(previews.py), the chapter videos (video_encoding.py, in the cache, every scene reused from the scene cache while its
+fingerprint does not change), the check of their narration by speech recognition (transcription_check.py), the join of
+every chapter of every series built into the one video of the series (series_video.py), then the verification report
+and the index page (index_page.py) of the output folder. Options select the series and chapters and stop after a step,
+so that a storyboard can be edited and previewed in seconds; --check-drift says which scenes a build would render
+again, and --prune-scene-cache deletes the scene segments no chapter uses any more.
 """
 
 import argparse
@@ -26,12 +27,13 @@ from tutorial_builder.index_page import format_duration, write_index_page
 from tutorial_builder.model_files import ensure_model_files
 from tutorial_builder.previews import render_storyboard_previews
 from tutorial_builder.reference_check import check_storyboard_references
+from tutorial_builder.scene_segments import prune_scene_segments
 from tutorial_builder.series_video import find_missing_chapter_videos, join_series_video
 from tutorial_builder.figure_context import REPOSITORY_ROOT_VARIABLE, SOURCES_FILE_VARIABLE, THREADS_VARIABLE
 from tutorial_builder.settings import PACKAGE_FOLDER, PROCESS_NICENESS, BuildSettings, create_build_settings
 from tutorial_builder.storyboard_loading import list_storyboards
 from tutorial_builder.transcription_check import check_video_narration
-from tutorial_builder.video_encoding import make_video
+from tutorial_builder.video_encoding import check_chapter_drift, format_chapter_drift, make_video
 
 # Word error rate of the narration above which a chapter is flagged in the verification report
 WORD_ERROR_RATE_WARNING = 0.05
@@ -81,6 +83,13 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument("--skip-transcription", action="store_true", help="Do not transcribe the narration back.")
     parser.add_argument("--allow-layout-problems", action="store_true",
                         help="Render the videos even when the previews list layout problems.")
+    parser.add_argument("--check-drift", action="store_true",
+                        help="Only say, after the figures (unless --skip-figures) and the reference check, which "
+                             "chapters and scenes a build would render again and why, without rendering; exits with "
+                             "0 whatever drifted.")
+    parser.add_argument("--prune-scene-cache", action="store_true",
+                        help="Only delete the scene segments of the cache that no chapter record uses any more, then "
+                             "stop; run it between builds.")
     return parser.parse_args()
 
 
@@ -170,9 +179,10 @@ def write_verification_report(records: List[Dict[str, Any]], series_records: Lis
                               layout_problems: List[str], output_folder: Path) -> Path:
     """
     Writes the verification report of the build next to the videos: the video of every series joined, then every
-    chapter built with its duration, the counts of its cached and synthesized sentences and the check of its narration
-    (made per chapter), flagged above WORD_ERROR_RATE_WARNING, and the layout problems accepted by
-    --allow-layout-problems.
+    chapter built with its duration, the counts of its cached and synthesized sentences, its scenes reused from the
+    scene cache with the rendering time saved, and the check of its narration (made per chapter), flagged above
+    WORD_ERROR_RATE_WARNING; the scenes rendered again with the reasons of the drift check, and the layout problems
+    accepted by --allow-layout-problems.
 
     Args:
         records (List[Dict[str, Any]]): The records of the chapters built.
@@ -197,19 +207,37 @@ def write_verification_report(records: List[Dict[str, Any]], series_records: Lis
                       for series_record in series_records for chapter in series_record["chapters"]}
     lines += ["", "## Chapters built", "", "The narration is checked on the video of every chapter, before the join "
               "into the video of its series, where the chapter starts at the time of the second column.", "",
-              "| Chapter | Start in the series video | Duration | Sentences synthesized | Word error rate "
-              "(spelling differences excluded) | Flag |", "|---|---|---|---|---|---|"]
+              "| Chapter | Start in the series video | Duration | Sentences synthesized | Scenes reused | "
+              "Rendering saved | Word error rate (spelling differences excluded) | Flag |",
+              "|---|---|---|---|---|---|---|---|"]
     for record in records:
         chapter_start = chapter_starts.get((record["series_folder"], record["output_name"]))
         check = record.get("narration_check")
         rate = check["word_error_rate_without_spellings"] if check else None
         flag = "check the narration" if rate is not None and rate > WORD_ERROR_RATE_WARNING else ""
+        build_summary = record["scene_cache"]["build"]
         lines.append(f"| {record['series']} {record['chapter']}: {record['title']} | "
                      f"{'not joined' if chapter_start is None else format_duration(seconds=chapter_start)} | "
                      f"{format_duration(seconds=record['duration'])} | "
                      f"{record['sentence_counts']['synthesized']} of "
                      f"{sum(record['sentence_counts'].values())} | "
+                     f"{build_summary['scenes_reused']} of {len(record['scene_cache']['scenes'])}"
+                     f"{', chapter kept' if build_summary['chapter_kept'] else ''} | "
+                     f"{format_duration(seconds=build_summary['saved_seconds'])} | "
                      f"{'not checked' if rate is None else f'{rate:.1%}'} | {flag} |")
+
+    # Scenes rendered again by this build, with the reasons of the drift check
+    lines += ["", "## Scenes rendered", "", "A scene is reused from the scene cache while its fingerprint does not "
+              "change; every scene rendered by this build is listed with what changed."]
+    for record in records:
+        build_summary = record["scene_cache"]["build"]
+        lines += ["", f"- {record['series']} {record['chapter']} ({record['output_name']}): "
+                      f"{build_summary['scenes_rendered']} rendered in "
+                      f"{format_duration(seconds=build_summary['render_seconds'])}, "
+                      f"{build_summary['scenes_reused']} reused"
+                      f"{', chapter kept' if build_summary['chapter_kept'] else ''}"]
+        lines += [f'  - scene {scene["index"]} "{scene["title"]}": {"; ".join(scene["reasons"])}'
+                  for scene in build_summary["rendered_scenes"]]
     if layout_problems:
         lines += ["", "## Layout problems accepted", ""] + [f"- {problem}" for problem in layout_problems]
     for record in records:
@@ -225,6 +253,7 @@ def write_verification_report(records: List[Dict[str, Any]], series_records: Lis
         chapter_entry = {key: record[key] for key in ("series", "chapter", "title", "duration", "sentence_counts",
                                                       "build_seconds")}
         chapter_entry["narration_check"] = record.get("narration_check")
+        chapter_entry["scene_cache"] = record["scene_cache"]["build"]
         chapter_entries.append(chapter_entry)
     (output_folder / "verification_report.json").write_text(
         data=json.dumps(obj={"series": [{key: series_record[key] for key in ("series", "title", "series_folder", "video",
@@ -249,6 +278,13 @@ def main() -> None:
                                      experiments_folder=arguments.experiments_folder,
                                      repository_python=arguments.repository_python,
                                      chrome_executable=arguments.chrome_executable, thread_count=arguments.threads)
+
+    # Pruning of the scene cache alone, from the chapter records of every series
+    if arguments.prune_scene_cache:
+        pruning = prune_scene_segments(settings=settings)
+        print(f"Scene cache {settings.scene_segments_folder}: {pruning['kept']} segments kept, {pruning['deleted']} "
+              f"deleted, {pruning['freed_bytes'] / 1e6:.1f} MB freed")
+        return
     storyboard_paths = list_storyboards(series_names=arguments.series, chapters=arguments.chapters,
                                         storyboards_folder=settings.storyboards_folder)
     print(f"{len(storyboard_paths)} storyboards, videos in {settings.output_folder}, cache in {settings.cache_folder}")
@@ -266,6 +302,14 @@ def main() -> None:
         sys.exit(1)
     print("References of the storyboards found in the repository")
     if arguments.check_references or arguments.figures_only:
+        return
+
+    # Drift of the scene cache: what a build would render again, nothing rendered
+    if arguments.check_drift:
+        print("Drift of the chapters against the scene cache (nothing rendered):")
+        for storyboard_path in storyboard_paths:
+            print("\n".join(format_chapter_drift(chapter_drift=check_chapter_drift(storyboard_path=storyboard_path,
+                                                                                   settings=settings))))
         return
 
     # Previews and their layout check
@@ -297,12 +341,13 @@ def main() -> None:
                          "too (--chapters), or the whole series:"] + missing_chapters))
         sys.exit(1)
 
-    # Chapter videos in the cache, the narration of every one checked by speech recognition
+    # Chapter videos in the cache, the narration of every chapter rebuilt (or kept without a check) checked by speech
+    # recognition, a kept chapter keeping its earlier check
     model_folders = ensure_model_files(model_folder=settings.model_folder)
     records = []
     for storyboard_path in storyboard_paths:
         record = make_video(storyboard_path=storyboard_path, settings=settings)
-        if not arguments.skip_transcription:
+        if not arguments.skip_transcription and record.get("narration_check") is None:
             record["narration_check"] = check_video_narration(
                 video_path=settings.chapter_videos_folder / record["series_folder"] / record["video"], record=record,
                 whisper_folder=model_folders["faster-whisper-base.en"], thread_count=settings.thread_count)
