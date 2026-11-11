@@ -295,10 +295,11 @@ def main() -> None:
         make_series_figures(figure_series=collect_figure_series(storyboard_paths=storyboard_paths), settings=settings,
                             force=arguments.force_figures)
 
-    # Reference check of the storyboards against the repository and the facts
+    # Reference check of the storyboards against the repository and the facts, with the number and rounding lints
     reference_problems = check_storyboard_references(storyboard_paths=storyboard_paths, settings=settings)
     if reference_problems:
-        print("\n".join(["References of the storyboards no longer found in the repository:"] + reference_problems))
+        print("\n".join(["Problems of the storyboards (references no longer found in the repository, numbers typed by "
+                          "hand, narration numbers with too many decimals, unknown keys):"] + reference_problems))
         sys.exit(1)
     print("References of the storyboards found in the repository")
     if arguments.check_references or arguments.figures_only:
