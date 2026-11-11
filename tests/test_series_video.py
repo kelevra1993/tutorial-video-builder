@@ -3,7 +3,8 @@ Tests of the join of the chapter videos of a series into the one video of the se
 on tiny clips made by ffmpeg (a test pattern and a sine tone, one or two seconds each) standing for the chapters encoded
 by video_encoding.py, in a throwaway project of one series of three chapters: the series video lasts the sum of its
 chapters, holds one chapter marker per chapter at its start, and its subtitles are shifted to the start of their
-chapter; chapters of another encoding are re-encoded; and a chapter without a cached video stops the join.
+chapter; chapters of another encoding are re-encoded; a chapter without a cached video stops the join; and a series
+whose chapters keep their composition in the scene cache is kept without being joined again.
 """
 
 import json
@@ -209,3 +210,37 @@ def test_series_video_stops_on_a_missing_chapter(tmp_path: Path) -> None:
                                        built_storyboard_paths=[second_storyboard_path]) == []
     assert find_missing_chapter_videos(series_name=SERIES_NAME, settings=settings,
                                        built_storyboard_paths=[]) == ["chapter 2 (demo_02)"]
+
+
+def test_series_video_kept_while_its_chapters_do_not_change(tmp_path: Path) -> None:
+    """
+    Verifies that a series whose chapter records carry their composition in the scene cache is kept without being
+    joined again while no chapter changed, and joined again once the composition of one chapter changes.
+
+    Args:
+        tmp_path (Path): The temporary folder of the test, receiving the throwaway project, its cache and output.
+    """
+    settings = create_project_settings(tmp_path=tmp_path)
+    record_paths = []
+    for chapter, title, duration in CHAPTERS:
+        record = make_chapter_clip(chapter=chapter, title=title, duration=duration, size="320x180", settings=settings)
+        record["scene_cache"] = {"composition": f"composition of chapter {chapter}"}
+        record_path = settings.chapter_videos_folder / SERIES_FOLDER_NAME / f"{record['output_name']}.json"
+        record_path.write_text(data=json.dumps(obj=record), encoding="utf-8")
+        record_paths.append(record_path)
+
+    # First join, then a second one keeping the series video as it is
+    first_series_record = join_series_video(series_name=SERIES_NAME, settings=settings)
+    video_path = settings.output_folder / SERIES_FOLDER_NAME / "demo.mp4"
+    first_modification_time = video_path.stat().st_mtime_ns
+    assert first_series_record["join_signature"] is not None
+    assert join_series_video(series_name=SERIES_NAME, settings=settings) == first_series_record
+    assert video_path.stat().st_mtime_ns == first_modification_time
+
+    # The second chapter rebuilt with another composition: the series is joined again
+    second_record = json.loads(record_paths[1].read_text(encoding="utf-8"))
+    second_record["scene_cache"]["composition"] = "composition of chapter 2, rebuilt"
+    record_paths[1].write_text(data=json.dumps(obj=second_record), encoding="utf-8")
+    third_series_record = join_series_video(series_name=SERIES_NAME, settings=settings)
+    assert third_series_record["join_signature"] != first_series_record["join_signature"]
+    assert video_path.stat().st_mtime_ns != first_modification_time

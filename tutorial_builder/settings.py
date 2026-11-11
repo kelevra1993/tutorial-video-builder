@@ -148,6 +148,18 @@ class BuildSettings:
         """
         return self.cache_folder / "chapter_videos"
 
+    @property
+    def scene_segments_folder(self) -> Path:
+        """
+        Gives the folder of the scene cache: the video segment of every scene rendered, with its last frame and its
+        record, named after the fingerprint of the scene, so that a chapter whose scene did not change reuses its
+        segment instead of drawing its frames again.
+
+        Returns:
+            Path: The scene segments folder of the cache.
+        """
+        return self.cache_folder / "scene_segments"
+
 
 def find_project_file(requested_path: Optional[str]) -> Path:
     """

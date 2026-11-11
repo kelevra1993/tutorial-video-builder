@@ -5,7 +5,9 @@ A local HTTP server serves, from one origin, the pages (those of the project and
 one animations folder), the fonts, the figures of the cache, the repository and the real runs, so that a page reads
 every image and font it names. For every frame of the scene, frame_generation.py asks
 the page to draw the scene at the time of the frame and captures the content area; a frame where nothing moves is
-captured once per sentence and reused, so that a still diagram costs one capture per sentence.
+captured once per sentence and reused, so that a still diagram costs one capture per sentence. The server records every
+file a scene loads (its page, the engine, scripts of other folders, data and images fetched by the page), so that the
+scene cache (scene_fingerprints.py) renders the scene again when one of them changes.
 """
 
 import functools
@@ -20,7 +22,7 @@ import urllib.parse
 from pathlib import Path
 from PIL import Image
 from playwright.sync_api import Browser, Page, Playwright, sync_playwright
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from tutorial_builder.layout import CONTENT_HEIGHT, CONTENT_WIDTH, FONTS_FOLDER
 from tutorial_builder.settings import BUILDER_ANIMATIONS_FOLDER, BuildSettings
@@ -33,10 +35,42 @@ CHROME_ARGUMENTS = ["--disable-gpu", "--force-color-profile=srgb", "--hide-scrol
 PAGE_TIMEOUT_MILLISECONDS = 60000
 
 
+class RecordingHttpServer(http.server.ThreadingHTTPServer):
+    """
+    Local server of the captures, keeping the files it served since the page of the current scene was loaded.
+
+    Attributes:
+        served_files (Set[str]): The resolved paths of the files served, emptied by HtmlSceneCapture.load_scene.
+    """
+    served_files: Set[str]
+
+
 class QuietRequestHandler(http.server.SimpleHTTPRequestHandler):
     """
-    Request handler of the local server of the captures, serving the site folder without printing every request.
+    Request handler of the local server of the captures, serving the site folder without printing every request,
+    without letting Chrome cache anything (every load of a page reaches the server), and recording every file served.
     """
+
+    def send_head(self) -> Any:
+        """
+        Records the file a request names, through the links of the site folder, before serving it as usual, so that
+        the fingerprint of an HTML scene can check every file the scene loaded.
+
+        Returns:
+            Any: The file object of the response, or None, as SimpleHTTPRequestHandler.send_head gives it.
+        """
+        served_path = Path(self.translate_path(path=self.path))
+        if served_path.is_file():
+            self.server.served_files.add(str(served_path.resolve()))
+        return super().send_head()
+
+    def end_headers(self) -> None:
+        """
+        Forbids Chrome to keep a response, so that a scene loading a file another scene already loaded still requests
+        it, and the file is recorded for this scene too.
+        """
+        self.send_header(keyword="Cache-Control", value="no-store")
+        super().end_headers()
 
     def log_message(self, format: str, *arguments: Any) -> None:
         """
@@ -76,7 +110,7 @@ class HtmlSceneCapture:
         self.animation_folders = [settings.animations_folder, BUILDER_ANIMATIONS_FOLDER]
         self.roots = {"fonts": FONTS_FOLDER, "figures": settings.figures_folder,
                       "repository": settings.repository_root, "runs": settings.experiments_folder}
-        self.server: Optional[http.server.ThreadingHTTPServer] = None
+        self.server: Optional[RecordingHttpServer] = None
         self.playwright: Optional[Playwright] = None
         self.browser: Optional[Browser] = None
         self.page: Optional[Page] = None
@@ -107,9 +141,10 @@ class HtmlSceneCapture:
                 if not link_path.exists():
                     link_path.symlink_to(target=entry_path.resolve(), target_is_directory=entry_path.is_dir())
 
-        # Local server on a free port, in a background thread
+        # Local server on a free port, in a background thread, recording the files it serves
         handler = functools.partial(QuietRequestHandler, directory=str(self.site_folder))
-        self.server = http.server.ThreadingHTTPServer(server_address=("127.0.0.1", 0), RequestHandlerClass=handler)
+        self.server = RecordingHttpServer(server_address=("127.0.0.1", 0), RequestHandlerClass=handler)
+        self.server.served_files = set()
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
         # Chrome of the settings, or the Chromium of Playwright, with one page as large as the content area
@@ -217,7 +252,8 @@ class HtmlSceneCapture:
 
         Args:
             scene (Dict[str, Any]): The html scene of the storyboard, with its page_path, elements and optional data.
-            scene_timing (Dict[str, Any]): The start and end of the scene and of its sentences, from build_timeline.
+            scene_timing (Dict[str, Any]): The start (0) and end of the scene and of its sentences from the start of
+                the scene, from make_scene_local_timing or the preview timing.
             context (str): The scene, for the error messages.
         """
         scene_data = {key: value for key, value in scene.items() if key not in ("narration", "page_path")}
@@ -229,9 +265,11 @@ class HtmlSceneCapture:
                                  "end": sentence["end"] - scene_timing["start"]}
                                 for sentence in scene_timing["sentences"]]}
 
-        # Page opened from the local server, set up once its fonts and images are loaded
+        # Page opened from the local server, set up once its fonts and images are loaded, the files served from now on
+        # being those of this scene
         self.page_errors = []
         self.still_frames = {}
+        self.server.served_files.clear()
         self.page.goto(url=self.path_to_url(path=Path(scene["page_path"])), wait_until="load")
         self.page.evaluate(expression="([scene, timing]) => Tutorial.setupScene(scene, timing)",
                            arg=[scene_data, timing])
@@ -261,6 +299,17 @@ class HtmlSceneCapture:
         if not frame_state["moving"]:
             self.still_frames[sentence_index] = content_image
         return content_image, bool(frame_state["moving"])
+
+    def list_served_files(self) -> List[Path]:
+        """
+        Lists the files the local server served since the page of the current scene was loaded: the page, the engine
+        of the builder, the scripts and styles it links, the fonts, and the data and images it fetched, kept by the
+        scene cache with their digests so that a change of any of them renders the scene again.
+
+        Returns:
+            List[Path]: The resolved files, sorted.
+        """
+        return sorted(Path(served_file) for served_file in set(self.server.served_files))
 
     def check_layout(self, scene_time: float) -> List[str]:
         """

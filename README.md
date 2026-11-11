@@ -12,9 +12,11 @@
 - [Diagram Elements](#diagram-elements)
 - [Figure Scripts](#figure-scripts)
 - [Narration](#narration)
+- [Scene Cache](#scene-cache)
 - [Troubleshooting](#troubleshooting)
 - [Updating The Builder](#updating-the-builder)
 - [Tests](#tests)
+- [Release Notes](#release-notes)
 
 ## Description
 Builder of the narrated tutorial videos of a repository, for engineers new to it. A repository keeps in its `tutorials/`
@@ -24,14 +26,15 @@ encoding, checks and the index page.
 
 The videos are not stored in any repository: everything needed to rebuild them is. A build reads the storyboards of the
 project (one YAML file per chapter), the configurations and code of the repository they quote, and the figures made by
-its figure scripts from the real runs, then synthesizes the narration offline, draws or captures every frame, encodes
-every chapter, checks its narration by speech recognition, joins the chapters of every series into one video with a
-chapter marker per chapter, and writes an index page. Everything runs on the CPU at the lowest priority, so that the
-trainings keep the GPU.
+its figure scripts from the real runs, then synthesizes the narration offline, draws or captures the frames of every
+scene that changed since the last build (the other scenes are reused from the scene cache), joins the scenes of every
+chapter with its narration, checks the narration by speech recognition, joins the chapters of every series into one
+video with a chapter marker per chapter, and writes an index page. Everything runs on the CPU at the lowest priority,
+so that the trainings keep the GPU.
 
 | Folder or file | Content |
 |---|---|
-| `tutorial_builder/` | The builder: settings, storyboard loading, scene rendering, HTML capture, narration, encoding, checks, join of the series videos, index page |
+| `tutorial_builder/` | The builder: settings, storyboard loading, scene rendering, HTML capture, narration, scene cache (fingerprints and segments), encoding, checks, join of the series videos, index page |
 | `tutorial_builder/animations/` | `diagram.html` and the engine of the HTML scenes, `common/tutorial.js` and `common/tutorial.css` |
 | `tutorial_builder/fonts/` | Inter and Hack, used by every frame and by the charts of the figure scripts |
 | `tutorial_builder/figure_context.py` | Repository, sources file and threads of the build, as the figure scripts of a project read them |
@@ -42,7 +45,7 @@ trainings keep the GPU.
 - uv, to create the environment of the `tutorials/` folder of a project (`uv sync`), which installs this builder, and the one of the repository: the figure scripts run with the repository environment.
 - Read access to this private repository by SSH (`git@github.com:kelevra1993/tutorial-video-builder.git`), for `uv sync` to fetch it.
 - Chrome or Chromium, to capture the HTML scenes. The first `google-chrome`, `google-chrome-stable`, `chromium` or `chromium-browser` of the PATH is used, or the one given by `--chrome-executable` or `TUTORIAL_BUILDER_CHROME`; without any, run `uv run --project tutorials playwright install chromium`.
-- About 1 GB for the caches: the voice and speech recognition models (downloaded on the first build and checked against their SHA-256), the narration of every sentence, the figures and the previews.
+- About 1 GB for the caches: the voice and speech recognition models (downloaded on the first build and checked against their SHA-256), the narration of every sentence, the figures and the previews; then the chapter videos and the scene segments, each about as large as the videos of the project (`--prune-scene-cache` deletes the segments no chapter uses any more).
 
 ## Adding The Builder To A Repository
 Suppose a repository has no tutorial yet: its `tutorials/` folder starts as a copy of the templates.
@@ -90,7 +93,9 @@ current folder. Every key is required.
 ## Rebuilding The Videos
 Each time a series changed, the launcher of the project rebuilds it from the root of the repository. Every series
 gives one video joining all its chapters: a build of some chapters encodes those chapters, then joins them with the
-videos of the other chapters kept in the cache, so the first build of a series builds all its chapters.
+videos of the other chapters kept in the cache, so the first build of a series builds all its chapters. Within a
+chapter, only the scenes that changed since the last build are drawn again ([Scene Cache](#scene-cache)), and a
+chapter where nothing changed is kept as it is.
 
 ```bash
 # Every series: figures, reference check, previews, chapter videos, narration check, series videos, report and index page
@@ -105,6 +110,12 @@ tutorials/build_tutorials.sh --check-references
 
 # Edit a storyboard and look at it: previews of every sentence and their contact sheets, reusing the figures
 tutorials/build_tutorials.sh --series foundations --chapters 3 --previews-only --skip-figures
+
+# Before rebuilding: which chapters and scenes would be drawn again, and why (nothing rendered, exits with 0)
+tutorials/build_tutorials.sh --series foundations --check-drift --skip-figures
+
+# Between builds: delete the scene segments no chapter uses any more
+tutorials/build_tutorials.sh --prune-scene-cache
 ```
 
 | Option | Effect |
@@ -122,15 +133,17 @@ tutorials/build_tutorials.sh --series foundations --chapters 3 --previews-only -
 | `--skip-figures`, `--force-figures` | Reuse the figures of the cache, or make again the figures the scripts would reuse |
 | `--skip-transcription` | Do not check the narration by speech recognition |
 | `--allow-layout-problems` | Render even when the previews list layout problems |
+| `--check-drift` | After the figures (unless `--skip-figures`) and the reference check, print which chapters a build would keep or rebuild and, for every scene to draw again, why (the words changed, a figure, an animation or the timing changed, a new scene), without synthesizing or rendering anything; exits with 0 whatever drifted |
+| `--prune-scene-cache` | Delete the files of `<cache>/scene_segments/` that no chapter record of `<cache>/chapter_videos/` names, then stop; nothing else is deleted, run it when no build uses the cache |
 
 The steps of a build, each stopping it on a problem:
 1. **Figures**: the figure scripts of the series named by the storyboards (`figures:` key) run with the repository Python on the CPU, writing their PNG files and `facts.json` (the numbers the narration quotes) into the cache. They come first so that the next step reads the facts of this build: a fact added to a figure script exists only once its figures are made again. `--check-references` and `--skip-figures` make none.
 2. **Reference check**: every storyboard is loaded, which reads every configuration and code excerpt it quotes, checks every highlight pattern and fills every fact, then the file and function of every scene chip, the modules and configurations of the terminal commands and the `references` of the storyboard are looked up. All the problems of all the storyboards are listed at once.
 3. **Previews**: one settled frame per sentence and contact sheets, in `<cache>/previews/<number>_<series>/<storyboard>/`, with a layout check: captions longer than three lines, texts of HTML scenes out of their card or overlapping.
-4. **Chapter videos**: first, every chapter of the series built must have a video, made now or kept in `<cache>/chapter_videos/<number>_<series>/`, else the build stops naming the missing chapters; then for every chapter built, the narration of every sentence (read from the cache when its spoken text, voice and pace did not change), the frames, the MP4 file, the SubRip subtitles and the record of the chapter (`<output_name>.json`), in `<cache>/chapter_videos/<number>_<series>/`.
-5. **Narration check**: the audio of every chapter video transcribed by faster-whisper and compared with the script, word by word.
-6. **Series videos**: all the chapters of every series built, in chapter order, joined into `<series>.mp4` of the output folder (`series_video.py`): the streams copied by the ffmpeg concat demuxer when the chapters share their encoding, else re-encoded; one MP4 chapter marker per chapter titled with its title; the SubRip and WebVTT subtitles of the chapters shifted to their start; and the record of the series (`<series>.json`: chapters, start times, durations, scenes, recaps and narration checks).
-7. **Report and index**: `verification_report.md` (the series videos with the start of every chapter, then the word error rate of every chapter built, flagged above 5 %, and every difference; the numbers written one way and heard the other, the British spellings heard in American and the words heard split or joined are spelling differences, left out of the rate) and `index.html` (every series with its player, its WebVTT subtitles, and its chapters as timestamps seeking the player, with their scenes and recap) in the output folder.
+4. **Chapter videos**: first, every chapter of the series built must have a video, made now or kept in `<cache>/chapter_videos/<number>_<series>/`, else the build stops naming the missing chapters; then for every chapter built, the narration of every sentence (read from the cache when its spoken text, voice and pace did not change) and the fingerprint of every scene. A chapter whose scene fingerprints and narration match its record is kept as it is; otherwise every scene is reused from its segment in `<cache>/scene_segments/` or drawn and encoded into a new segment, the segments are joined by stream copy with the narration track encoded once as AAC, the result is checked (exactly the frames of the timeline, audio and video within one frame), and the MP4 file, the SubRip subtitles and the record of the chapter (`<output_name>.json`, with its scenes reused and rendered) are written in `<cache>/chapter_videos/<number>_<series>/`. The console gives, per chapter, the scenes reused and rendered and the rendering time saved.
+5. **Narration check**: the audio of every chapter video rebuilt transcribed by faster-whisper and compared with the script, word by word; a kept chapter keeps the check of its record (made now when it has none).
+6. **Series videos**: all the chapters of every series built, in chapter order, joined into `<series>.mp4` of the output folder (`series_video.py`): the streams copied by the ffmpeg concat demuxer when the chapters share their encoding, else re-encoded; one MP4 chapter marker per chapter titled with its title; the SubRip and WebVTT subtitles of the chapters shifted to their start; and the record of the series (`<series>.json`: chapters, start times, durations, scenes, recaps, narration checks and the join signature). A series whose chapters did not change since its last join (same join signature) is kept as it is.
+7. **Report and index**: `verification_report.md` (the series videos with the start of every chapter, then for every chapter built its scenes reused with the rendering time saved and the word error rate of its narration, flagged above 5 %, every scene drawn again with the reasons of the drift check, and every narration difference; the numbers written one way and heard the other, the British spellings heard in American and the words heard split or joined are spelling differences, left out of the rate) and `index.html` (every series with its player, its WebVTT subtitles, and its chapters as timestamps seeking the player, with their scenes and recap) in the output folder.
 
 The output folder, movable as it is:
 
@@ -145,12 +158,19 @@ The output folder, movable as it is:
 ```
 
 Should a single chapter be needed on its own, its video stays in the cache, with its subtitles and its record (scenes,
-sentences and their times):
+sentences and their times, and the scene cache: fingerprints and what every scene depends on). The cache folder:
 
 ```text
-<cache folder>/chapter_videos/<number>_<series>/
-├── <output_name>.mp4 / .srt / .json   # One set per chapter, joined into the series video
-└── <series>_chapters.txt, <series>_concat.txt, <series>_ffmpeg.log   # Chapter markers, list and messages of the join
+<cache folder>/
+├── models/                     # Voice and speech recognition models, checked against their SHA-256
+├── narration/                  # One WAV file per sentence, named after the SHA-256 of its spoken text, voice and pace
+├── figures/<series>/           # Figures and facts.json of the figure scripts
+├── previews/                   # Previews and contact sheets of every storyboard
+├── tracks/                     # Narration track of every chapter, ffmpeg messages, list of the segments of a chapter
+├── scene_segments/             # The scene cache: per scene fingerprint, its video segment (.mp4), last frame (.png) and record (.json)
+└── chapter_videos/<number>_<series>/
+    ├── <output_name>.mp4 / .srt / .json   # One set per chapter, joined into the series video
+    └── <series>_chapters.txt, <series>_concat.txt, <series>_ffmpeg.log   # Chapter markers, list and messages of the join
 ```
 
 ## Updating The Tutorials
@@ -159,7 +179,7 @@ Every two to four weeks, or after a change of the code they show:
 2. Search the storyboards and the documentation for the values a commit changed (defaults, probabilities, counts, removed settings, new sections): the reference check finds renamed things, not a sentence whose value is no longer true.
 3. When a run of `tutorial_sources.yaml` was trained again (or must be, after a change of its task), update its folder there; a fact outdated only because its run used older code is reworded rather than retrained, and the run listed for the next rebuild.
 4. Read the narration of the chapters whose code changed: an excerpt follows the file, but the sentence explaining it does not.
-5. Rebuild the changed series, then read `verification_report.md` and look at the contact sheets of the chapters you edited.
+5. Run `--check-drift` to see which scenes the changes reach, rebuild the changed series, then read `verification_report.md` (its scenes rendered say why each one was drawn again) and look at the contact sheets of the chapters you edited.
 
 ## Writing A Chapter
 To add a chapter to a series, start from a storyboard of that series:
@@ -257,6 +277,54 @@ If you are writing or editing sentences, these rules keep the narration readable
 - Pronunciation of the voice: write "pre-trained" (not "pretrained"), "data set" (not "dataset"), avoid reading tool names such as pytest aloud; "weighting" and "waiting" sound alike. A doubtful word is checked by synthesizing it alone and transcribing it, and the narration check of every build flags the rest. A word the voice reads wrongly whatever its spelling gets a spoken form in `SPOKEN_FORMS` of `tutorial_builder/narration.py` ("ONNX" read "onyx"), the captions keeping the written word. Decimals are written as usual (0.5, 35.3%): the voice gets their decimal part as words ("0 point five", `DECIMAL_NUMBER_PATTERN`), since espeak-ng reads "0.5" of a sentence ending with a period as "zero. five", with the pause of a sentence end.
 - Voice `af_heart`, `en-us`, at pace 1.0 (`voice: {name: af_heart, language: en-us}`, `pace: 1.0`): the Kokoro model `kokoro-v1.0.onnx` and voices `voices-v1.0.bin` of the kokoro-onnx `model-files-v1.0` release, run offline on the CPU, every sentence cached under the SHA-256 of its spoken text, voice, pace and model checksums.
 
+## Scene Cache
+So that an edit of one number or one sentence draws one scene again rather than a whole chapter, every scene is encoded
+into its own video segment, kept in `<cache>/scene_segments/` under its fingerprint, and reused while that fingerprint
+does not change (`scene_fingerprints.py`, `scene_segments.py`, `video_encoding.py`).
+
+The fingerprint of a scene is the SHA-256 of everything its frames depend on:
+- the scene as loaded: every text after its facts and placeholders are filled, the excerpt lines shown, its highlights, views, reveals and elements, its paths written relative to their root (`figures:`, `repository:`, `runs:`, `animations:`) so that a moved cache keeps it;
+- the bytes of every file it names: figures, images, overlays, the HTML page, its data file and the files that data names;
+- for an HTML scene, the engine of the builder (`tutorial_builder/animations/`), the versions of Chrome and Playwright, and, checked before its segment is reused, every file the page loaded while it was captured (the local server records them: its scripts from other folders and the data it fetched included);
+- its timing from its own start: its frame count and the start and end of every sentence, the captions being its narration;
+- the pace (the typing of a terminal) and the series label of the title bar (`Foundations · 3/6`: adding a chapter to a series draws every chapter of the series again);
+- its place in the chapter: its index and the number of scenes (the progress bar), and the frames after it when the fade to black at the end of the video reaches it;
+- the drawing code (`RENDERING_MODULES` of `scene_fingerprints.py`: `layout.py`, `scene_rendering.py`, `frame_generation.py`, `animation_rendering.py`) and the encoding of a segment, the fonts, and the versions of Pillow, FreeType, numpy and ffmpeg;
+- the last frame of the previous scene, which its first half second crossfades from (black for the first scene), by the digest of its pixels.
+
+Three choices keep a scene from depending on anything else:
+- Every scene lasts a whole number of frames, its end rounded up to the next frame (at most 33 ms of silence), so that it starts on a frame and is drawn from its own start: a scene before it growing longer no longer shifts it within the frames.
+- The progress bar at the bottom fills scene by scene, every scene taking an equal share of it over its own frames: a bar following the time of the chapter would change every frame of the chapter as soon as one sentence changed length.
+- The crossfade between two scenes is drawn in the segment of the scene it leads into, from the last frame of the previous scene, kept losslessly next to its segment (`<fingerprint>.png`): a scene is drawn again when the last frame of the scene before it changed (its last sentence, whose caption is on that frame), not when only the middle of that scene changed.
+
+A chapter whose composition (its scene fingerprints in order and its narration) matches its record is kept as it is,
+with its narration check. Otherwise the segments of its scenes, all encoded alike and each starting on a keyframe, are
+joined by stream copy, and the narration of the whole chapter is encoded once as AAC over them, so that no scene cuts
+the audio; the chapter must then hold exactly the frames of its timeline, its decoded audio within one frame of its
+video.
+
+Before a rebuild, `--check-drift` says what the build would do, chapter by chapter, without synthesizing or rendering:
+the scenes drawn again with the words that changed, quoted, or the figure, animation, timing or code that changed. A
+scene whose own content did not change but which follows a scene drawn again is listed apart: it is drawn again only
+if the new last frame of that scene differs. A sentence never synthesized has no timing yet ("narration not
+synthesized yet"). The same reasons are written into `verification_report.md` by every build. With one word changed
+in the third scene of a seven-scene chapter:
+
+```text
+overview 1 "What the repository does" (overview_01_the_ten_tasks): rebuilt, 1 of 7 scenes to render, 1 more if the frame they crossfade from changes, 5 reused
+  scene 3 "Sequence tasks: several frames in": narration[1]: "sideways?" -> "down?"; timing changed
+  scene 4 "Self-supervised: learning without labels": crossfades from the last frame of scene 3, which is rendered again: rendered again only if that frame changes
+```
+
+Whenever an HTML scene is captured again, Chrome may draw a few edge pixels of it differently (27 pixels of an
+arrow tip, by at most 11 levels, on one of 7 scenes captured twice from the same inputs). The cache stays correct, as
+it compares pixels, but the scene after it is then drawn again too.
+
+Should every scene be drawn again (after a doubt about the cache), delete `<cache>/scene_segments/` and
+`<cache>/chapter_videos/` (an unchanged chapter is kept from its record there), then build whole series. The scene
+cache grows with every edit, the segments of the scenes replaced staying until `--prune-scene-cache` deletes the ones
+no chapter record names.
+
 ## Troubleshooting
 In case a build stops or crawls, the usual causes:
 - **"Error processing file .../espeak-ng-data/phontab"**: the espeak-ng data path was too long for espeak-ng; the builder copies the data into `<cache>/espeak-ng-data-<version>`, so give a shorter `--cache-folder` if the message names the cache.
@@ -265,6 +333,8 @@ In case a build stops or crawls, the usual causes:
 - **A figure script stops on a missing run**: the message quotes how the run was trained (`tutorial_sources.yaml`).
 - **"Chapters without a video in the cache, needed by the video of their series"**: a build of some chapters of a series whose other chapters were never built, or built with another `--cache-folder`; build the whole series once (`--series <series>`).
 - **`No TUTORIAL_BUILDER_REPOSITORY_ROOT in the environment`**: a figure script was run on its own; run `tutorials/build_tutorials.sh --series <series> --figures-only`.
+- **Every scene is drawn again after updating the builder, Chrome or a library**: expected when the drawing code, the fonts, Pillow, numpy, ffmpeg or Chrome changed; `--check-drift` names the reason ("drawing code, fonts or libraries changed", "animation engine or Chrome changed").
+- **"holds N frames, its timeline M" or "its audio lasts ... more than one frame apart"**: the join of the scene segments of a chapter lost or doubled frames; delete `<cache>/scene_segments/` and build the chapter again.
 - **Several checkouts of one project (a git worktree) share its cache**: the launcher of a worktree builds the storyboards of that worktree (`--project` is its own folder), but writes its figures into the same `cache_folder`; give it a scratch `--cache-folder` so that the cache of the main checkout keeps its figures. A scratch cache holds no chapter video yet, so build whole series there (`--series` without `--chapters`).
 
 ## Updating The Builder
@@ -282,3 +352,14 @@ Before tagging a version, run the tests from the root of this repository (the pr
 ```bash
 uv run pytest
 ```
+
+## Release Notes
+To know what moving the tag of a project to a version changes, read its entry.
+
+### 1.2.0
+- Scene cache: every scene of a chapter is encoded into its own segment of `<cache>/scene_segments/`, named after its fingerprint, and reused while nothing it depends on changes; a chapter whose scenes and narration did not change is kept with its narration check, and a series whose chapters did not change is not joined again.
+- `--check-drift` prints, without rendering, the chapters and scenes a build would draw again and why; the verification report gives the scenes reused and the rendering time saved per chapter, and every scene drawn again with its reasons.
+- `--prune-scene-cache` deletes the segments no chapter record names.
+- Every scene lasts a whole number of frames (at most 33 ms of silence added at its end), and the progress bar fills scene by scene instead of following the time of the chapter.
+- The chapter video is checked after the join of its scenes: exactly the frames of its timeline, its audio within a frame of its video.
+- The first build after moving to 1.2.0 draws every scene and joins every series again, the cache holding no segment yet.
