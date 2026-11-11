@@ -1,5 +1,9 @@
 # First chapter of the overview series: a title card, the configuration of a first run and a recap. The paths of the
-# excerpts are relative to the repository root (repository_root of tutorial_project.yaml).
+# excerpts are relative to the repository root (repository_root of tutorial_project.yaml). Numbers come from
+# placeholders ({{series.fact}}, {{config:<file>#<Key.path>}}, {{constant:<file.py>#<NAME>}}, with an optional format
+# such as :.1% or :words): a number typed by hand stops the reference check, unless its scene is a worked example
+# (example: true) or lists it in literal_numbers (also a key of the storyboard); a narration placeholder read with more
+# than two decimals needs its name in exact_facts of the scene.
 series: overview
 series_title: "Overview"
 chapter: 1
@@ -13,7 +17,7 @@ scenes:
   - kind: title_card
     heading: "The repository"
     subheading: "What it does and where to start"
-    footnote: "Overview · chapter 1"
+    footnote: "Overview · the first chapter"
     narration:
       - "Suppose you join the project today: this chapter shows what the repository does and how a first run starts."
 
@@ -24,7 +28,8 @@ scenes:
       file: configurations/example.yaml
       keys: [Experiment]
     highlights:
-      - {match: "task:", sentences: [0]}
+      # A key highlight finds the line of the key in the file, whatever its value
+      - {key: Experiment.task, sentences: [0]}
     narration:
       - "Every run starts from one configuration file, its task first."
 

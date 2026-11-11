@@ -311,8 +311,8 @@ def test_fingerprint_follows_text_figures_and_timing(tmp_path: Path, monkeypatch
     monkeypatch.setattr(target=video_encoding, name="synthesize_narration", value=fake_synthesize_narration)
 
     # One word of the sentence of scene 3 changed: its text and timing, nothing else
-    replace_in_file(file_path=storyboard_path, old_text="The parity decides where the pairs close.",
-                    new_text="The parity decides where the two pairs close.")
+    replace_in_file(file_path=storyboard_path, old_text="The parity decides where the pairs of",
+                    new_text="The parity decides where the residual pairs of")
     second_components = plan_components(storyboard_path=storyboard_path, settings=settings)
     assert list_changed_scenes(first_components=first_components, second_components=second_components,
                                digest_name="content") == [2]

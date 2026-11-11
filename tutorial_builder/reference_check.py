@@ -1,20 +1,25 @@
 """
 Reference check of the storyboards, run first by every build and on its own in seconds (build_tutorials.py
---check-references): every storyboard is loaded without its figures, which reads every configuration and code excerpt
-it quotes and checks every highlight pattern, then the file and function of every "where in the code" chip, the modules
-and configuration files of the terminal commands and the extra references of the storyboard are looked up in the
-repository. All the problems of all the storyboards are listed at once, so that one run after a change of the
-repository shows every tutorial it made wrong.
+--check-references): every storyboard is loaded without its figures, which checks its keys, reads every configuration
+and code excerpt it quotes, checks every highlight pattern and key and reads every {{config:...}} and {{constant:...}}
+value, then the file and function of every "where in the code" chip, the modules and configuration files of the
+terminal commands and the extra references of the storyboard are looked up in the repository, and the texts typed in
+the storyboard are linted (text_lint.py: numbers typed by hand, narration placeholders with too many decimals). All the
+problems of all the storyboards are listed at once, so that one run after a change of the repository shows every
+tutorial it made wrong.
 """
 
 import ast
 import re
 
+import yaml
+
 from pathlib import Path
 from typing import Any, Dict, List
 
 from tutorial_builder.settings import BuildSettings
-from tutorial_builder.storyboard_loading import find_python_definition, find_yaml_key_lines, load_storyboard
+from tutorial_builder.storyboard_loading import find_python_definition, find_yaml_key_lines, load_facts, load_storyboard
+from tutorial_builder.text_lint import find_rounding_problems, find_typed_number_problems
 
 # Separator of a file and the name inside it, in the chips and references: "path/to/file.py · Class.method"
 REFERENCE_SEPARATOR = " · "
@@ -103,15 +108,15 @@ def check_storyboard_references(storyboard_paths: List[Path], settings: BuildSet
     """
     problems = []
     for storyboard_path in storyboard_paths:
-        # Loading reads every excerpt and checks every highlight, page and repository image
+        # Loading checks every key and reads every excerpt, highlight, value of the repository, page and image
         try:
             storyboard = load_storyboard(storyboard_path=storyboard_path, settings=settings, figures_required=False)
         except (KeyError, ValueError, FileNotFoundError, SyntaxError) as error:
             problems.append(f"{storyboard_path.name}: {error}")
-            continue
+            storyboard = None
 
         # Chips of the scenes, commands of the terminals and extra references of the storyboard
-        for scene_index, scene in enumerate(storyboard["scenes"]):
+        for scene_index, scene in enumerate(storyboard["scenes"] if storyboard is not None else []):
             context = f"{storyboard_path.name}, scene {scene_index + 1} ({scene.get('title', scene['kind'])})"
             if scene.get("code_reference"):
                 problems += check_named_reference(reference=scene["code_reference"], context=context,
@@ -119,7 +124,16 @@ def check_storyboard_references(storyboard_paths: List[Path], settings: BuildSet
             if scene["kind"] == "terminal":
                 problems += check_terminal_commands(scene=scene, context=context,
                                                     repository_root=settings.repository_root)
-        for reference in storyboard.get("references", []):
+        for reference in storyboard.get("references", []) if storyboard is not None else []:
             problems += check_named_reference(reference=reference, context=storyboard_path.name,
                                               repository_root=settings.repository_root)
+
+        # Texts typed in the storyboard, read as written (their placeholders not filled), even when it did not load
+        written_storyboard = yaml.safe_load(stream=storyboard_path.read_text(encoding="utf-8"))
+        figure_series = written_storyboard.get("figures", []) if isinstance(written_storyboard, dict) else []
+        facts = load_facts(figure_series=figure_series if isinstance(figure_series, list) else [], settings=settings,
+                           figures_required=False)
+        problems += find_typed_number_problems(storyboard=written_storyboard, storyboard_name=storyboard_path.name)
+        problems += find_rounding_problems(storyboard=written_storyboard, storyboard_name=storyboard_path.name,
+                                           facts=facts, repository_root=settings.repository_root)
     return problems
