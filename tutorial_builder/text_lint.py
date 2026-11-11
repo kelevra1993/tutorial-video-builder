@@ -113,7 +113,8 @@ def remove_literal_numbers(text: str, literal_numbers: List[str]) -> str:
     """
     Removes from a text the numbers its scene or storyboard keeps as typed (literal_numbers), each where it stands as
     a whole token or part of a compound (not inside a longer number or word), ignoring the case: "3x3" leaves
-    "3x3x3" alone, "two" removes the two of "Two views" and of "two-stage".
+    "3x3x3" alone, "two" removes the two of "Two views" and of "two-stage", "0" leaves the "0" of "0.5" and "1,000"
+    alone. The longest literal numbers are removed first, so that the order of the list does not matter.
 
     Args:
         text (str): The text.
@@ -122,8 +123,10 @@ def remove_literal_numbers(text: str, literal_numbers: List[str]) -> str:
     Returns:
         str: The text without them.
     """
-    for literal_number in literal_numbers:
-        literal_pattern = rf"(?<![A-Za-z0-9]){re.escape(pattern=literal_number)}(?![A-Za-z0-9])"
+    # Longest first, every literal bounded by neither a letter or digit nor the decimal or thousands part of a number
+    for literal_number in sorted(literal_numbers, key=len, reverse=True):
+        literal_pattern = (rf"(?<![A-Za-z0-9])(?<!\d[.,]){re.escape(pattern=literal_number)}"
+                           rf"(?![A-Za-z0-9])(?![.,]\d)")
         text = re.sub(pattern=literal_pattern, repl=" ", string=text, flags=re.IGNORECASE)
     return text
 

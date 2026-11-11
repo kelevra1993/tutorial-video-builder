@@ -399,6 +399,9 @@ def test_typed_numbers_are_found() -> None:
         ["3x3", "top-2", "H.264"]
     assert find_typed_numbers(text="A 3x3 kernel (top-2 accuracy), H.264.",
                               literal_numbers=["3x3", "top-2", "h.264"]) == []
+    # A literal "0" listed before "0.5" leaves the decimal number whole, whatever the order of the list
+    assert find_typed_numbers(text="Cut at 0.5, a mAP@0.5 above 0.", literal_numbers=["0", "0.5"]) == []
+    assert find_typed_numbers(text="Cut at 0.5, 1,000 images, then 0.", literal_numbers=["0"]) == ["0.5", "1,000"]
     assert find_typed_numbers(text="A 3x3x3 kernel. Two views, two crops.", literal_numbers=["3x3", "two"]) == \
         ["3x3x3"]
 
