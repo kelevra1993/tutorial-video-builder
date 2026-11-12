@@ -3,7 +3,8 @@ Joining of the chapters of a series into the one video of the series, so that a 
 going from chapter to chapter. After the chapter videos of a build (video_encoding.py, in the chapter videos folder of
 the cache) and their narration check (transcription_check.py), every chapter of every series touched by the build is
 joined in chapter order into <output folder>/<number>_<series>/<series>.mp4 by the ffmpeg of imageio-ffmpeg (the concat
-demuxer copying the streams when the chapters share their encoding, else a re-encoding), with one MP4 chapter marker per
+demuxer copying the video stream when the chapters share their encoding, the audio of every chapter cut to its duration
+and encoded once so that it stays on its chapter marker, else a re-encoding of both), with one MP4 chapter marker per
 chapter, the SubRip and WebVTT subtitles of the chapters shifted to their start, and a JSON record of the series
 (chapters, start times, durations, scenes, recaps and narration checks) read by the index page (index_page.py) and the
 verification report (build_tutorials.py). A chapter of the series without a cached video stops the join, so that no
@@ -149,14 +150,35 @@ def write_chapter_metadata(series_title: str, chapter_records: List[Dict[str, An
     metadata_path.write_text(data="\n".join(lines) + "\n", encoding="utf-8")
 
 
+def build_chapter_audio_filter(input_index: int, chapter_index: int, duration: float) -> str:
+    """
+    Gives the ffmpeg filter bringing the audio of one chapter video to the narration format of the series video (mono,
+    48 kHz) and to exactly the duration of the chapter, for both joins of concatenate_chapter_videos. Every sample is
+    stamped by its count from the start of the chapter, since the narration of a chapter may jump in its timestamps
+    near its end (where the loudness normalization of scene_segments.py flushes its look-ahead), the samples staying
+    contiguous: cutting on those timestamps would drop narration and pull every later chapter early.
+
+    Args:
+        input_index (int): The index of the chapter video among the inputs of the ffmpeg command.
+        chapter_index (int): The index of the chapter in the series, naming the output label audio<chapter_index>.
+        duration (float): The duration of the chapter in seconds, from its record.
+
+    Returns:
+        str: The filter chain, from the audio of the input to the label audio<chapter_index>.
+    """
+    return (f"[{input_index}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=mono,asetpts=N/SR/TB,apad,"
+            f"atrim=duration={duration:.6f}[audio{chapter_index}]")
+
+
 def concatenate_chapter_videos(video_paths: List[Path], durations: List[float], metadata_path: Path,
                                series_video_path: Path, log_path: Path, thread_count: int) -> bool:
     """
     Joins the chapter videos into the series video with the chapter markers of the metadata file: the concat demuxer
-    copies the streams when every chapter has the same encoding (the case of chapters joined from the segments of the
-    scene cache), each chapter placed at the end of the previous one by its recorded duration; otherwise every chapter
-    is brought to the size, frame rate and sample rate of the videos, cut to its duration and the whole re-encoded with
-    the settings of the segments and of the narration (scene_segments.py).
+    copies the video stream when every chapter has the same encoding (the case of chapters joined from the segments of
+    the scene cache), each chapter placed at the end of the previous one by its recorded duration, while the audio of
+    every chapter is decoded, padded or cut to its duration and encoded once, so that it stays on its chapter marker;
+    otherwise every chapter is brought to the size, frame rate and sample rate of the videos, cut to its duration and
+    the whole re-encoded with the settings of the segments and of the narration (scene_segments.py).
     The video is written under a temporary name and moved into place once complete.
 
     Args:
@@ -168,7 +190,7 @@ def concatenate_chapter_videos(video_paths: List[Path], durations: List[float], 
         thread_count (int): The threads of the build (--threads), given to ffmpeg and to the H.264 encoder.
 
     Returns:
-        bool: True when the streams were copied, False when they were re-encoded.
+        bool: True when the video stream was copied (the audio encoded once), False when both were re-encoded.
 
     Raises:
         RuntimeError: If ffmpeg fails, with the end of its messages.
@@ -185,9 +207,23 @@ def concatenate_chapter_videos(video_paths: List[Path], durations: List[float], 
             escaped_path = str(video_path.resolve()).replace("'", "'\\''")
             list_entries += [f"file '{escaped_path}'", f"duration {duration:.6f}"]
         list_path.write_text(data="\n".join(list_entries) + "\n", encoding="utf-8")
-        command = [ffmpeg_path, "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(list_path),
-                   "-i", str(metadata_path), "-map", "0", "-map_metadata", "1", "-map_chapters", "1", "-c", "copy",
-                   "-movflags", "+faststart", str(partial_path)]
+
+        # Audio of every chapter decoded (its priming samples dropped), padded or cut to its duration and encoded once,
+        # since copied AAC packets keep the priming and the end of the last packet of every chapter, which players
+        # either place on their timestamps or play one after the other, the audio then drifting behind the video
+        input_arguments = ["-f", "concat", "-safe", "0", "-i", str(list_path)]
+        filter_parts = []
+        for chapter_index, (video_path, duration) in enumerate(zip(video_paths, durations)):
+            input_arguments += ["-i", str(video_path)]
+            filter_parts.append(build_chapter_audio_filter(input_index=chapter_index + 1, chapter_index=chapter_index,
+                                                           duration=duration))
+        concatenated_inputs = "".join(f"[audio{chapter_index}]" for chapter_index in range(len(video_paths)))
+        filter_parts.append(f"{concatenated_inputs}concat=n={len(video_paths)}:v=0:a=1[audio]")
+        metadata_index = str(len(video_paths) + 1)
+        command = [ffmpeg_path, "-y", "-loglevel", "error", "-threads", str(thread_count)] + input_arguments + [
+            "-i", str(metadata_path), "-filter_complex", ";".join(filter_parts), "-map", "0:v", "-map", "[audio]",
+            "-map_metadata", metadata_index, "-map_chapters", metadata_index, "-c:v", "copy", "-c:a", "aac",
+            "-b:a", "160k", "-movflags", "+faststart", str(partial_path)]
     else:
         # Every chapter brought to the format of the videos and cut to its duration, the audio padded to it, then the
         # chapters concatenated and encoded with the settings of the segments and of the narration
@@ -197,9 +233,8 @@ def concatenate_chapter_videos(video_paths: List[Path], durations: List[float], 
             input_arguments += ["-i", str(video_path)]
             filter_parts.append(f"[{chapter_index}:v]scale={VIDEO_WIDTH}:{VIDEO_HEIGHT},fps={FRAMES_PER_SECOND},"
                                 f"format=yuv420p,setsar=1,trim=duration={duration:.6f},setpts=PTS-STARTPTS"
-                                f"[video{chapter_index}];[{chapter_index}:a]aresample=48000,"
-                                f"aformat=sample_fmts=fltp:channel_layouts=mono,apad,atrim=duration={duration:.6f},"
-                                f"asetpts=PTS-STARTPTS[audio{chapter_index}]")
+                                f"[video{chapter_index}];" + build_chapter_audio_filter(
+                                    input_index=chapter_index, chapter_index=chapter_index, duration=duration))
         concatenated_inputs = "".join(f"[video{chapter_index}][audio{chapter_index}]"
                                       for chapter_index in range(len(video_paths)))
         filter_parts.append(f"{concatenated_inputs}concat=n={len(video_paths)}:v=1:a=1[video][audio]")
@@ -383,6 +418,6 @@ def join_series_video(series_name: str, settings: BuildSettings) -> Dict[str, An
                      "join_signature": join_signature, "chapters": chapter_entries}
     (output_series_folder / f"{series_name}.json").write_text(data=json.dumps(obj=series_record, indent=2),
                                                               encoding="utf-8")
-    print(f"{series_video_path}: {len(chapter_entries)} chapters, {series_record['duration']:.1f} s, streams "
-          f"{'copied' if stream_copy else 're-encoded'}")
+    print(f"{series_video_path}: {len(chapter_entries)} chapters, {series_record['duration']:.1f} s, "
+          f"{'video copied, audio encoded' if stream_copy else 're-encoded'}")
     return series_record

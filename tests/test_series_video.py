@@ -2,9 +2,10 @@
 Tests of the join of the chapter videos of a series into the one video of the series (tutorial_builder/series_video.py),
 on tiny clips made by ffmpeg (a test pattern and a sine tone, one or two seconds each) standing for the chapters encoded
 by video_encoding.py, in a throwaway project of one series of three chapters: the series video lasts the sum of its
-chapters, holds one chapter marker per chapter at its start, and its subtitles are shifted to the start of their
-chapter; chapters of another encoding are re-encoded; a chapter without a cached video stops the join; and a series
-whose chapters keep their composition in the scene cache is kept without being joined again.
+chapters, holds one chapter marker per chapter at its start, its subtitles are shifted to the start of their chapter
+and the audio of every chapter starts on its marker; chapters of another encoding are re-encoded; a chapter without a
+cached video stops the join; and a series whose chapters keep their composition in the scene cache is kept without
+being joined again.
 """
 
 import json
@@ -15,6 +16,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 import imageio_ffmpeg
+import numpy
 import pytest
 
 from tutorial_builder.layout import FRAMES_PER_SECOND
@@ -56,7 +58,8 @@ def create_project_settings(tmp_path: Path) -> BuildSettings:
                          repository_python=tmp_path / "python", chrome_executable=None, thread_count=2)
 
 
-def make_chapter_clip(chapter: int, title: str, duration: float, size: str, settings: BuildSettings) -> Dict[str, Any]:
+def make_chapter_clip(chapter: int, title: str, duration: float, size: str, settings: BuildSettings,
+                      timestamp_gap_samples: int = 0) -> Dict[str, Any]:
     """
     Makes the cached video and record of one chapter as make_video leaves them: a clip of a test pattern and a sine tone
     encoded in H.264 and AAC at 48 kHz, and a record with two scenes of one sentence each.
@@ -67,6 +70,9 @@ def make_chapter_clip(chapter: int, title: str, duration: float, size: str, sett
         duration (float): The duration of the clip in seconds.
         size (str): The size of the clip, such as 320x180.
         settings (BuildSettings): The settings of the build of the throwaway project.
+        timestamp_gap_samples (int): The jump, in samples, given to the timestamps of the second half of the tone, its
+            samples staying contiguous, as the loudness normalization of the narration leaves near the end of a chapter
+            whose duration is not a multiple of 0.1 seconds; 0 for timestamps without a jump.
 
     Returns:
         Dict[str, Any]: The record of the chapter.
@@ -74,11 +80,16 @@ def make_chapter_clip(chapter: int, title: str, duration: float, size: str, sett
     chapter_folder = settings.chapter_videos_folder / SERIES_FOLDER_NAME
     chapter_folder.mkdir(parents=True, exist_ok=True)
     output_name = f"demo_0{chapter}"
+    # Tone cut to the duration of the clip, or kept whole when its timestamps jump so that no sample is cut on them
+    if timestamp_gap_samples == 0:
+        audio_arguments = ["-t", str(duration)]
+    else:
+        audio_arguments = ["-af", f"asetpts=PTS+gte(N\\,{int(duration * 24000)})*{timestamp_gap_samples}/SR/TB"]
     command = [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-loglevel", "error", "-f", "lavfi", "-i",
                f"testsrc=size={size}:rate={FRAMES_PER_SECOND}:duration={duration}", "-f", "lavfi", "-i",
                f"sine=frequency={220 * chapter}:sample_rate=48000:duration={duration}", "-c:v", "libx264",
-               "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-ac", "1",
-               "-t", str(duration), str(chapter_folder / f"{output_name}.mp4")]
+               "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-ac", "1"] + (
+               audio_arguments + [str(chapter_folder / f"{output_name}.mp4")])
     subprocess.run(args=command, check=True)
 
     # Record of the chapter, its two sentences placed in its first and second half
@@ -172,6 +183,79 @@ def test_series_video_joins_the_chapters_with_markers_and_subtitles(tmp_path: Pa
     assert [chapter["start"] for chapter in written_record["chapters"]] == [0.0, 1.0, 2.5]
     assert written_record["chapters"][2]["scenes"][1]["start"] == 3.5
     assert written_record["chapters"][0]["narration_check"]["word_error_rate"] == 0.0
+
+
+def find_tone_change(samples: numpy.ndarray, previous_frequency: float, next_frequency: float, around: float,
+                     sample_rate: int) -> float:
+    """
+    Finds when the tone of a decoded series audio passes from the tone of one chapter to the tone of the next, the
+    middle of the first window of 20 milliseconds, slid by one millisecond within 0.2 seconds of the expected time,
+    holding more of the next tone than of the previous one.
+
+    Args:
+        samples (numpy.ndarray): The mono samples of the series audio.
+        previous_frequency (float): The frequency of the tone of the chapter ending, in hertz.
+        next_frequency (float): The frequency of the tone of the chapter starting, in hertz.
+        around (float): The expected time of the change, the start of the next chapter, in seconds.
+        sample_rate (int): The sample rate of the samples.
+
+    Returns:
+        float: The time of the change in seconds.
+
+    Raises:
+        AssertionError: If the next tone never dominates within 0.2 seconds of the expected time.
+    """
+    window_length = sample_rate // 50
+    window_times = numpy.arange(window_length) / sample_rate
+    previous_probe = numpy.exp(-2j * numpy.pi * previous_frequency * window_times)
+    next_probe = numpy.exp(-2j * numpy.pi * next_frequency * window_times)
+    # Windows slid by one millisecond from 0.2 seconds before the expected change to 0.2 seconds after it
+    for window_start in range(int((around - 0.2) * sample_rate), int((around + 0.2) * sample_rate), sample_rate // 1000):
+        window = samples[window_start: window_start + window_length]
+        if abs(numpy.dot(window, next_probe)) > abs(numpy.dot(window, previous_probe)):
+            return (window_start + window_length / 2) / sample_rate
+    raise AssertionError(f"The {next_frequency} Hz tone never dominates within 0.2 seconds of {around} seconds")
+
+
+@pytest.mark.parametrize(argnames=("sizes", "stream_copy"),
+                         argvalues=[(["320x180", "320x180", "320x180"], True), (["320x180", "160x90", "320x180"], False)])
+def test_series_video_audio_of_every_chapter_starts_at_its_marker(tmp_path: Path, sizes: List[str],
+                                                                  stream_copy: bool) -> None:
+    """
+    Verifies that the audio of every chapter of a series video, joined with its video stream copied or re-encoded,
+    starts at the chapter marker within 5 milliseconds, the tone of each chapter clip taking over from the tone of the
+    previous one there, and that the audio lasts the summed duration of the chapters, the second chapter having its
+    timestamps jump by 3200 samples halfway as the loudness normalization leaves them: copying the AAC packets of the
+    chapters would keep the 1024 priming samples of every chapter and the end of its last packet, and cutting the
+    second chapter on its timestamps would drop the last 3200 samples of its tone and pull the third chapter early.
+
+    Args:
+        tmp_path (Path): The temporary folder of the test, receiving the throwaway project, its cache and output.
+        sizes (List[str]): The size of every chapter clip, all equal for a stream copy of the video.
+        stream_copy (bool): Whether the join copies the video stream.
+    """
+    settings = create_project_settings(tmp_path=tmp_path)
+    for (chapter, title, duration), size in zip(CHAPTERS, sizes):
+        make_chapter_clip(chapter=chapter, title=title, duration=duration, size=size, settings=settings,
+                          timestamp_gap_samples=3200 if chapter == 2 else 0)
+    series_record = join_series_video(series_name=SERIES_NAME, settings=settings)
+    assert series_record["stream_copy"] is stream_copy
+
+    # Series audio decoded by ffmpeg, which drops the priming samples its edit list marks
+    sample_rate = 48000
+    raw_samples = subprocess.run(args=[imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-i",
+                                       str(settings.output_folder / SERIES_FOLDER_NAME / "demo.mp4"), "-map", "0:a",
+                                       "-ac", "1", "-ar", str(sample_rate), "-f", "f32le", "-"],
+                                 capture_output=True, check=True).stdout
+    samples = numpy.frombuffer(buffer=raw_samples, dtype=numpy.float32)
+    assert abs(len(samples) / sample_rate - 4.5) < 0.005
+
+    # Tone of every chapter (220 Hz times its number) taking over at the start of the chapter
+    for (previous_chapter, _, _), (next_chapter, _, _), chapter_start in zip(CHAPTERS, CHAPTERS[1:], [1.0, 2.5]):
+        change_time = find_tone_change(samples=samples, previous_frequency=220.0 * previous_chapter,
+                                       next_frequency=220.0 * next_chapter, around=chapter_start,
+                                       sample_rate=sample_rate)
+        assert abs(change_time - chapter_start) < 0.005, f"chapter {next_chapter} audio at {change_time:.4f} s"
 
 
 def test_series_video_reencodes_chapters_of_other_encodings(tmp_path: Path) -> None:
