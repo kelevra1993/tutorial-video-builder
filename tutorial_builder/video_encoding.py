@@ -30,7 +30,8 @@ from tutorial_builder.narration import (build_scene_timing, build_timeline, comp
 from tutorial_builder.scene_fingerprints import (compute_black_frame_digest, compute_file_digest,
                                                  compute_frames_after_scenes, compute_scene_components,
                                                  compute_scene_fingerprint, compute_text_digest,
-                                                 describe_component_changes, list_changed_files, match_previous_scenes)
+                                                 describe_component_changes, list_changed_files, list_path_roots,
+                                                 make_paths_portable, match_previous_scenes)
 from tutorial_builder.scene_segments import (assemble_chapter_video, check_chapter_video, encode_segment_video,
                                              find_segment_paths, load_last_frame, read_segment_record,
                                              store_segment_files)
@@ -174,7 +175,7 @@ def find_reusable_segment(fingerprint: str, settings: BuildSettings) -> Optional
         Optional[Dict[str, Any]]: The record of the segment, None when the scene must be rendered.
     """
     segment_record = read_segment_record(fingerprint=fingerprint, settings=settings)
-    if segment_record is None or list_changed_files(file_digests=segment_record["served_files"]):
+    if segment_record is None or list_changed_files(file_digests=segment_record["served_files"], settings=settings):
         return None
     return segment_record
 
@@ -225,7 +226,8 @@ def resolve_chapter_scenes(plan: Dict[str, Any], settings: BuildSettings,
         segment_record = read_segment_record(fingerprint=fingerprint, settings=settings)
         recorded_scene = recorded_scenes.get(fingerprint)
         known_scene = segment_record if segment_record is not None else recorded_scene
-        changed_files = [] if known_scene is None else list_changed_files(file_digests=known_scene["served_files"])
+        changed_files = [] if known_scene is None else list_changed_files(file_digests=known_scene["served_files"],
+                                                                          settings=settings)
         last_frame_digest = None if known_scene is None or changed_files else known_scene["last_frame_digest"]
         resolutions.append({"fingerprint": fingerprint, "incoming_frame": incoming_frame_digest,
                             "assumed_incoming_frame": assumed_incoming_frame,
@@ -346,7 +348,7 @@ def render_chapter_scenes(plan: Dict[str, Any], settings: BuildSettings) -> List
                     scene_index=scene_index, components=components, previous_entry=previous_entry,
                     has_scene_cache_record=bool(previous_entries), incoming_frame_digest=incoming_frame_digest,
                     changed_files=[] if stale_record is None else list_changed_files(
-                        file_digests=stale_record["served_files"]))
+                        file_digests=stale_record["served_files"], settings=settings))
                 if incoming_frame is None:
                     incoming_frame = load_last_frame(fingerprint=previous_fingerprint, settings=settings)
                 if scene["kind"] == "html" and html_capture is None:
@@ -365,8 +367,11 @@ def render_chapter_scenes(plan: Dict[str, Any], settings: BuildSettings) -> List
                 if frame_count != scene_timing["frame_count"]:
                     raise RuntimeError(f"{context}: {frame_count} frames drawn, {scene_timing['frame_count']} timed.")
 
-                # Files the HTML page loaded, checked before the segment is reused; last frame and record of the segment
-                served_files = {str(served_path): compute_file_digest(file_path=served_path)
+                # Files the HTML page loaded, by portable path so that a moved builder or project keeps the segment,
+                # checked before the segment is reused; last frame and record of the segment
+                path_roots = list_path_roots(settings=settings)
+                served_files = {make_paths_portable(value=str(served_path), path_roots=path_roots):
+                                compute_file_digest(file_path=served_path)
                                 for served_path in html_capture.list_served_files()} if scene["kind"] == "html" else {}
                 segment_record = {"fingerprint": fingerprint, "scene": context, "frame_count": frame_count,
                                   "last_frame_digest": compute_frame_digest(frame=last_frame),

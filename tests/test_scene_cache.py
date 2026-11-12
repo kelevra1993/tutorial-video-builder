@@ -5,7 +5,7 @@ scenes (scene_segments.py), joined by stream copy into a chapter of exactly the 
 narration, and pruned when no chapter names them; and the chapter build of video_encoding.py on a copy of the fixture
 project, with a fake voice standing for Kokoro: a second build keeps the chapter with its narration check, the drift
 check quotes the word changed in a sentence, and the build after that change renders that scene only, every other scene
-keeping its exact frames.
+keeping its exact frames; and the files an HTML scene loaded, found again after the builder or the project moved.
 """
 
 import json
@@ -24,10 +24,12 @@ from tutorial_builder import video_encoding
 from tutorial_builder.frame_generation import CROSSFADE_FRAMES
 from tutorial_builder.layout import FRAMES_PER_SECOND, VIDEO_HEIGHT, VIDEO_WIDTH
 from tutorial_builder.narration import write_wav
-from tutorial_builder.scene_fingerprints import compute_frames_after_scenes, describe_text_changes
+from tutorial_builder.scene_fingerprints import (compute_file_digest, compute_frames_after_scenes,
+                                                 describe_text_changes, list_changed_files, list_path_roots,
+                                                 locate_recorded_file, make_paths_portable)
 from tutorial_builder.scene_segments import (assemble_chapter_video, check_chapter_video, encode_segment_video,
                                              find_segment_paths, prune_scene_segments, store_segment_files)
-from tutorial_builder.settings import BuildSettings, create_build_settings
+from tutorial_builder.settings import PACKAGE_FOLDER, BuildSettings, create_build_settings
 
 # Fixtures of the builder: the project and the example repository it quotes
 FIXTURES_FOLDER = Path(__file__).parent / "fixtures"
@@ -354,6 +356,52 @@ def test_text_changes_quote_the_changed_words() -> None:
     current_scene = {"title": "Learning rate", "narration": ["The rate is 0.3 here.", "Then the long warmup.", "New."]}
     assert describe_text_changes(previous_scene=previous_scene, current_scene=current_scene) == [
         'narration[0]: "0.25" -> "0.3"', 'narration[1]: "the" -> "the long"', 'narration[2] added: "New."']
+
+
+def test_served_files_found_after_the_builder_or_project_moves(tmp_path: Path) -> None:
+    """
+    Verifies that the files an HTML scene loaded are recorded by portable path and found again where they live now: the
+    engine of the builder and a page of the project count as unchanged under their portable path, under their absolute
+    path, and under the absolute path of a builder or a project that moved since (a local checkout of the builder, the
+    environment of a git worktree), so that their segments are reused; a page whose bytes changed and a file found
+    nowhere count as changed.
+
+    Args:
+        tmp_path (Path): The temporary folder of the test, receiving the project and its animations folder.
+    """
+    settings = BuildSettings(project_folder=tmp_path / "project", project_name="Moves", repository_root=tmp_path,
+                             terminal_title="bash", figures_module="figures", output_folder=tmp_path / "output",
+                             cache_folder=tmp_path / "cache", experiments_folder=tmp_path / "experiments",
+                             repository_python=tmp_path / "python", chrome_executable=None, thread_count=2)
+    page_path = settings.animations_folder / "demo" / "page.html"
+    page_path.parent.mkdir(parents=True)
+    page_path.write_text(data="<html>first</html>", encoding="utf-8")
+    engine_path = PACKAGE_FOLDER / "animations" / "common" / "tutorial.js"
+    engine_digest = compute_file_digest(file_path=engine_path)
+    page_digest = compute_file_digest(file_path=page_path)
+
+    # Portable paths as the rendering records them, found back in their root folder
+    path_roots = list_path_roots(settings=settings)
+    assert make_paths_portable(value=str(engine_path), path_roots=path_roots) == "builder:animations/common/tutorial.js"
+    assert make_paths_portable(value=str(page_path), path_roots=path_roots) == "animations:demo/page.html"
+    assert locate_recorded_file(path_text="builder:animations/common/tutorial.js", settings=settings) == engine_path
+
+    # Recorded paths of every kind, the moved builder and project ones re-rooted in the current folders
+    moved_engine_text = "/old/checkout/.worktrees/release/tutorial_builder/animations/common/tutorial.js"
+    moved_page_text = "/old/repository/.claude/worktrees/feature/tutorials/animations/demo/page.html"
+    recorded_digests = {"builder:animations/common/tutorial.js": engine_digest,
+                        "animations:demo/page.html": page_digest, str(page_path): page_digest,
+                        moved_engine_text: engine_digest, moved_page_text: page_digest}
+    assert locate_recorded_file(path_text=moved_engine_text, settings=settings) == engine_path
+    assert locate_recorded_file(path_text=moved_page_text, settings=settings) == page_path
+    assert list_changed_files(file_digests=recorded_digests, settings=settings) == []
+
+    # The page edited and a file found nowhere: every path naming the page, and the missing file, are changed
+    page_path.write_text(data="<html>second</html>", encoding="utf-8")
+    missing_text = "/old/checkout/tutorial_builder/animations/common/missing.js"
+    changed_files = list_changed_files(file_digests={**recorded_digests, missing_text: engine_digest},
+                                       settings=settings)
+    assert changed_files == sorted([missing_text, moved_page_text, str(page_path), "animations:demo/page.html"])
 
 
 def test_segments_join_into_a_chapter_and_prune(tmp_path: Path) -> None:

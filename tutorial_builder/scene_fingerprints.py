@@ -7,7 +7,8 @@ generate_scene_frames of frame_generation.py from the start of the scene, depend
   highlights, views, reveals and elements, its paths written relative to their root so that a moved cache keeps it;
 - the bytes of every file it names (figures, images, overlays, the HTML page and its data file, the files the data file
   names), and for an HTML scene the engine of the builder, the version of Chrome and of Playwright, then, checked after
-  the rendering, every file the page loaded (animation_rendering.py records them);
+  the rendering, every file the page loaded (animation_rendering.py records them), by its path in its root folder so
+  that a moved builder or project keeps the segment;
 - its timing from its own start (frame count, start and end of every sentence, whose text, shown as a caption, is the
   narration of the scene), the pace (the typing of a terminal), the series label of the title bar;
 - its place in the chapter: its index and the scene count (the progress bar fills scene by scene), and the frames of
@@ -387,19 +388,60 @@ def compute_black_frame_digest() -> str:
     return compute_frame_digest(frame=create_black_frame())
 
 
-def list_changed_files(file_digests: Dict[str, str]) -> List[str]:
+def locate_recorded_file(path_text: str, settings: BuildSettings) -> Path:
     """
-    Lists the files whose bytes changed or that disappeared since their digests were recorded: the files an HTML
-    scene loaded when it was rendered, checked before its segment is reused.
+    Finds where a file an HTML scene loaded when it was rendered lives now, so that its segment is reused while the
+    bytes of the file did not change, wherever the builder or the project sits: a portable path (builder:, animations:,
+    figures:, runs:, repository:, written by make_paths_portable) in its root folder; an absolute path recorded before
+    version 1.2.2 as it is when the file still exists, else, the builder or the project having moved (a local checkout
+    of the builder, the environment of a git worktree), the same file under the current root folder of the same name.
 
     Args:
-        file_digests (Dict[str, str]): The recorded digests keyed by absolute path.
+        path_text (str): The recorded path, portable or absolute.
+        settings (BuildSettings): The settings of the build.
 
     Returns:
-        List[str]: The changed or missing files.
+        Path: The file to compare with its recorded digest, possibly missing.
     """
-    return [path_text for path_text, digest in sorted(file_digests.items())
-            if not Path(path_text).is_file() or compute_file_digest(file_path=Path(path_text)) != digest]
+    path_roots = list_path_roots(settings=settings)
+    for prefix, root_folder in path_roots:
+        if path_text.startswith(prefix):
+            return root_folder / path_text[len(prefix):]
+    recorded_path = Path(path_text)
+    if recorded_path.is_file():
+        return recorded_path
+
+    # Absolute path of a moved builder or project: the part after the last folder named like a root, the builder
+    # first since its own animations folder would otherwise be taken for the one of the project
+    folder_names = recorded_path.parts[:-1]
+    for _, root_folder in sorted(path_roots, key=lambda path_root: path_root[0] != "builder:"):
+        if root_folder.name in folder_names:
+            last_index = len(folder_names) - 1 - folder_names[::-1].index(root_folder.name)
+            moved_path = root_folder.joinpath(*recorded_path.parts[last_index + 1:])
+            if moved_path.is_file():
+                return moved_path
+    return recorded_path
+
+
+def list_changed_files(file_digests: Dict[str, str], settings: BuildSettings) -> List[str]:
+    """
+    Lists the files whose bytes changed or that disappeared since their digests were recorded: the files an HTML
+    scene loaded when it was rendered, checked before its segment is reused, each found by locate_recorded_file.
+
+    Args:
+        file_digests (Dict[str, str]): The recorded digests keyed by portable path (absolute before version 1.2.2).
+        settings (BuildSettings): The settings of the build, giving the root folders of the portable paths.
+
+    Returns:
+        List[str]: The recorded paths of the changed or missing files.
+    """
+    changed_files = []
+    for path_text, digest in sorted(file_digests.items()):
+        # Every recorded file found where it lives now, then compared by its bytes
+        current_path = locate_recorded_file(path_text=path_text, settings=settings)
+        if not current_path.is_file() or compute_file_digest(file_path=current_path) != digest:
+            changed_files.append(path_text)
+    return changed_files
 
 
 def shorten_quotation(text: str) -> str:

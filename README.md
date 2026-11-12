@@ -400,6 +400,10 @@ uv run pytest
 ## Release Notes
 To know what moving the tag of a project to a version changes, read its entry.
 
+### 1.2.2
+- The files an HTML scene loaded are recorded by their path in their root folder (`builder:`, `animations:`, `figures:`, ...) instead of their absolute path, so that moving the builder (a local checkout tried before tagging, then the git tag, or the environment of a git worktree) no longer draws every HTML scene again. A record made before 1.2.2 whose absolute paths no longer exist is found again under the current builder or project folder, its segment reused when the bytes of its files did not change.
+- Nothing is drawn again on moving to 1.2.2.
+
 ### 1.2.1
 - Series videos keep their audio on the chapter markers: the video stream is still copied, but the audio of every chapter is decoded, stamped by its sample count, cut or padded to the duration of the chapter and encoded once. The copied AAC packets of 1.2.0 kept the priming samples of every chapter and the end of its last packet, and the loudness normalization leaves a timestamp jump about three seconds before the end of a chapter whose duration is not a multiple of 0.1 seconds: depending on the player, the narration came 21 milliseconds late everywhere or fell further behind at every join (up to about 0.18 seconds at the sixth chapter of a series).
 - The first build after moving to 1.2.1 joins every series again (about half a minute each); no scene is drawn again.
