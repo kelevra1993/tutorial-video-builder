@@ -224,6 +224,7 @@ reveals.
 
 - The file is relative to the repository, and `#` separates it from the key path, so that the `:` of the format stays unambiguous: `{{config:<file>#<Key.path>:<format>}}`.
 - The format is a Python format (`.1%`, `,d`, `.2f`), or `words` on any fact or value: the English words of a whole number (an int, or a float without decimals), written the American way of the voice, without "and" and with a hyphen between the tens and the units: 8 gives "eight", 2304 "two thousand three hundred four", -42 "minus forty-two", up to 999,999,999,999. A value that is not a whole number stops the build.
+- The `percent`, `percent_label` and `points` formats write a rate between 0 and 1 (an accuracy, a recall, an F1) the way research reports write it: `percent` with two decimals and a space before the sign (0.9403 gives "94.03 %"), `percent_label` with the fewest decimals up to two, for a round setting such as a target precision (0.99 gives "99 %", 0.985 "98.5 %"), and `points` the signed difference of two rates (0.0052 gives "+0.52 points"). A rate outside [0, 1], a difference outside [-1, 1] (such as a fact already in percent) or a value that is not a number stops the build. The voice reads them as written ("ninety-four point zero three percent", "plus zero point five two points"); the narration check counts the "plus" or "minus" it hears for a sign as one word of difference. The caption and recap lines keep a number with its unit (`wrap_words`), never ending a line on "94.03" with "%" opening the next one.
 - The repository values need no figure, so the reference check reads every one of them: a missing file, key, list item or constant, or a constant that is not a literal (`2 ** 10`, a call), is a problem naming the storyboard, the scene and the placeholder.
 - A `{{...}}` that is neither a fact nor a repository value (`{{confg:...}}`) is a problem too, since it would be spoken as it is written.
 
@@ -243,7 +244,7 @@ Since a listener cannot follow many decimals, the reference check also lists eve
 whose format gives more than two digits after the decimal point, unless the scene lists it in `exact_facts`. The texts
 shown on screen are not limited.
 
-- `f`, `F`, `e`, `E` and `%` give their precision (6 without one): `.2f`, `.1%` and `.2%` pass, `.3f`, `.3%` and `e` do not; `g`, `G`, `n` and a precision without type give their precision minus one (the decimals of a number between 1 and 10, 5 without precision): `.3g` passes, `g` does not; `d`, `words` and the other types give none.
+- `f`, `F`, `e`, `E` and `%` give their precision (6 without one): `.2f`, `.1%` and `.2%` pass, `.3f`, `.3%` and `e` do not; `g`, `G`, `n` and a precision without type give their precision minus one (the decimals of a number between 1 and 10, 5 without precision): `.3g` passes, `g` does not; `d`, `words` and the other types give none; `percent`, `percent_label` and `points` give two at most and pass.
 - A placeholder without precision nor type (`{{series.name}}`, `{{series.name:,}}`) prints its value as it is: it is a problem when its value is known (a repository value, or a fact of figures already in the cache) and is a float written with more than two decimals.
 - `exact_facts` names the placeholders read with all their decimals: `series.name` (any of its indices) or `series.name[2]` for a fact, `config:<file>#<Key.path>` and `constant:<file.py>#<NAME>` for a repository value, without the format.
 
@@ -399,6 +400,11 @@ uv run pytest
 
 ## Release Notes
 To know what moving the tag of a project to a version changes, read its entry.
+
+### 1.3.0
+- The `percent`, `percent_label` and `points` formats write the rates of the runs as research reports do: `{{series.accuracy:percent}}` gives "94.03 %", `{{config:<file>#<Key.path>:percent_label}}` of a target precision 0.99 gives "99 %", `{{series.gain:points}}` gives "+0.52 points". The rounding lint counts two decimals for them. A value outside the range of a rate stops the build.
+- The caption and recap lines keep a number with the `%` or `points` after it on one line.
+- On moving to 1.3.0, the only scenes drawn again are those whose texts the project moves to the new formats and those with a caption line ending on a number followed by `%` or `points`, now cut at another word; `--check-drift` lists them.
 
 ### 1.2.2
 - The files an HTML scene loaded are recorded by their path in their root folder (`builder:`, `animations:`, `figures:`, ...) instead of their absolute path, so that moving the builder (a local checkout tried before tagging, then the git tag, or the environment of a git worktree) no longer draws every HTML scene again. A record made before 1.2.2 whose absolute paths no longer exist is found again under the current builder or project folder, its segment reused when the bytes of its files did not change.

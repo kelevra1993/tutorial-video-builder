@@ -13,6 +13,7 @@ from typing import Any, Dict, List
 import pytest
 import yaml
 
+from tutorial_builder.layout import load_fonts, wrap_words
 from tutorial_builder.number_words import convert_number_to_words
 from tutorial_builder.reference_check import check_storyboard_references
 from tutorial_builder.settings import BuildSettings, create_build_settings
@@ -168,6 +169,41 @@ def test_words_format_of_the_facts() -> None:
     for fact_name in ("ratio", "name", "flag"):
         with pytest.raises(expected_exception=ValueError, match="whole number"):
             fill_facts(value=f"{{{{series.{fact_name}:words}}}}", facts=facts, context="test")
+
+
+def test_percent_formats_of_the_facts() -> None:
+    """
+    Verifies that the percent, percent_label and points formats write the rates of a run the way the research reports
+    write them ("94.03 %", "99 %", "+0.52 points"), rounded to two decimals of the percentage without a negative zero,
+    and stop the loading on a value that is not a rate, such as a fact already in percent.
+    """
+    facts = {"series": {"accuracy": 0.940349, "target": 0.99, "half": 0.985, "whole": 1, "gain": 0.0052,
+                        "loss": -0.012, "tiny": -0.00001, "in_percent": 94.03, "flag": True, "name": "high"}}
+    texts = {"{{series.accuracy:percent}}": "94.03 %", "{{series.whole:percent}}": "100.00 %",
+             "{{series.target:percent_label}}": "99 %", "{{series.half:percent_label}}": "98.5 %",
+             "{{series.accuracy:percent_label}}": "94.03 %", "{{series.gain:points}}": "+0.52 points",
+             "{{series.loss:points}}": "-1.20 points", "{{series.tiny:points}}": "+0.00 points"}
+    for text, expected_text in texts.items():
+        assert fill_facts(value=text, facts=facts, context="test") == expected_text, text
+
+    # Values that are not rates, or not differences of rates, named in the message
+    for placeholder in ["{{series.in_percent:percent}}", "{{series.loss:percent}}", "{{series.flag:percent_label}}",
+                        "{{series.name:points}}", "{{series.in_percent:points}}"]:
+        with pytest.raises(expected_exception=ValueError, match="between"):
+            fill_facts(value=placeholder, facts=facts, context="test")
+
+
+def test_caption_lines_keep_numbers_with_their_units() -> None:
+    """
+    Verifies that the caption lines never end on the number of a percentage or of a difference in points with its unit
+    opening the next line, at every width cutting the sentence, the words of the sentence staying the same.
+    """
+    sentence = "The accuracy reaches 94.03 %, a gain of +0.52 points, and the recall 87.44 % of the pentagons."
+    font = load_fonts()["caption"]
+    for maximum_width in range(150, 1200, 10):
+        lines = wrap_words(text=sentence, font=font, maximum_width=maximum_width)
+        assert " ".join(lines) == sentence
+        assert not any(line.startswith(("%", "points")) for line in lines[1:]), (maximum_width, lines)
 
 
 def test_config_placeholders_read_the_configuration(tmp_path: Path) -> None:
@@ -434,12 +470,12 @@ def test_number_lint_of_a_storyboard() -> None:
 def test_decimals_of_the_formats() -> None:
     """
     Verifies the digits after the decimal point that every format writes whatever the value: the precision of f, e and
-    %, the precision minus one of g, the defaults of 6, none for the integer and words formats, and None when only the
-    value decides.
+    %, the precision minus one of g, the defaults of 6, none for the integer and words formats, two for the percentages
+    of the reports, and None when only the value decides.
     """
     expected_decimals = {".3f": 3, ".2f": 2, "f": 6, ",.4f": 4, ".1%": 1, ".2%": 2, ".3%": 3, "%": 6, ".2e": 2,
                          "e": 6, "g": 5, ".3g": 2, ".4g": 3, ".3": 2, ",d": 0, "d": 0, "words": 0, ">8.1f": 1,
-                         "": None, ",": None, "not a format": None}
+                         "percent": 2, "percent_label": 2, "points": 2, "": None, ",": None, "not a format": None}
     for format_specification, decimals in expected_decimals.items():
         assert count_format_decimals(format_specification=format_specification) == decimals, format_specification
 

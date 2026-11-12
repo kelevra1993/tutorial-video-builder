@@ -73,6 +73,15 @@ REPOSITORY_VALUE_PATTERN = re.compile(pattern=r"\{\{\s*(config|constant):([^#{}\
 # Format of a placeholder writing a whole number in English words
 WORDS_FORMAT = "words"
 
+# Formats of a placeholder writing a rate between 0 and 1 the way research reports write it: "percent" with two
+# decimals and a space before the sign (0.9403 giving "94.03 %"), "percent_label" with the fewest decimals up to two for
+# a round setting such as a target precision (0.99 giving "99 %", 0.985 "98.5 %"), and "points" for the signed
+# difference of two rates (0.0052 giving "+0.52 points")
+PERCENT_FORMAT = "percent"
+PERCENT_LABEL_FORMAT = "percent_label"
+POINTS_FORMAT = "points"
+PERCENT_DECIMALS = 2
+
 # Roots of the prefixes of the paths named in the storyboards, the others being found in the settings of the build
 PATH_PREFIXES = ("figures:", "repository:", "runs:", "animations:")
 
@@ -181,9 +190,10 @@ def find_repository_value(match: re.Match, repository_root: Optional[Path], cont
 def format_placeholder_value(value: Any, format_specification: Optional[str], placeholder: str, context: str) -> str:
     """
     Writes the value of a placeholder (a fact of a run or a value of the repository) into its text with the format of
-    the placeholder: a Python format such as .1% or ,d, or words for the English words of a whole number
+    the placeholder: a Python format such as .1% or ,d, words for the English words of a whole number
     ({{series.count:words}} giving "eight"), so that the narration can say a number in words that the voice reads
-    as written.
+    as written, or percent, percent_label and points for the rates of the research reports ("94.03 %", "99 %",
+    "+0.52 points").
 
     Args:
         value (Any): The value of the placeholder.
@@ -209,12 +219,53 @@ def format_placeholder_value(value: Any, format_specification: Optional[str], pl
         except ValueError as error:
             raise ValueError(f"{context}: {placeholder}: {error}") from error
 
+    # Rates and differences of rates written as the percentages of the research reports
+    if specification in (PERCENT_FORMAT, PERCENT_LABEL_FORMAT, POINTS_FORMAT):
+        return format_rate_value(value=value, specification=specification, placeholder=placeholder, context=context)
+
     # Any other format given to the format() of Python
     try:
         return format(value, specification)
     except (ValueError, TypeError) as error:
         raise ValueError(f"{context}: {placeholder} cannot format {value!r} ({type(value).__name__}) with "
                          f"{specification!r}: {error}.") from error
+
+
+def format_rate_value(value: Any, specification: str, placeholder: str, context: str) -> str:
+    """
+    Writes a rate of a run (an accuracy, a recall, an F1 between 0 and 1) or the difference of two rates the way the
+    research reports and the evaluation reports of the projects write them, for format_placeholder_value: percent gives
+    two decimals and a space before the sign ("94.03 %"), percent_label the fewest decimals up to two ("99 %",
+    "98.5 %"), points the signed difference ("+0.52 points"). The value is checked to be a rate, so that a fact already
+    in percent (94.03) or a share of another scale stops the build instead of being shown a hundred times too large.
+
+    Args:
+        value (Any): The rate, between 0 and 1, or for points the difference of two rates, between -1 and 1.
+        specification (str): PERCENT_FORMAT, PERCENT_LABEL_FORMAT or POINTS_FORMAT.
+        placeholder (str): The placeholder, for the error messages.
+        context (str): Where the text is, for the error messages.
+
+    Returns:
+        str: The written rate or difference.
+
+    Raises:
+        ValueError: If the value is not a number, or is outside [0, 1] for a rate and [-1, 1] for a difference.
+    """
+    # A rate is a real number, never a bool, within the bounds of its kind
+    lowest_value = -1.0 if specification == POINTS_FORMAT else 0.0
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not lowest_value <= value <= 1.0:
+        value_kind = "the difference of two rates" if specification == POINTS_FORMAT else "a rate"
+        raise ValueError(f"{context}: {placeholder} writes {value_kind} between {lowest_value:g} and 1 as "
+                         f"{specification}, but its value is {value!r}.")
+
+    # Percentage rounded to the decimals of the reports, a negative zero written as zero
+    rounded_percentage = round(100.0 * value, PERCENT_DECIMALS) + 0.0
+    if specification == POINTS_FORMAT:
+        return f"{rounded_percentage:+.{PERCENT_DECIMALS}f} points"
+    percentage_text = f"{rounded_percentage:.{PERCENT_DECIMALS}f}"
+    if specification == PERCENT_LABEL_FORMAT:
+        percentage_text = percentage_text.rstrip("0").rstrip(".")
+    return f"{percentage_text} %"
 
 
 def format_fact_placeholder(match: re.Match, facts: Dict[str, Dict[str, Any]], context: str) -> str:

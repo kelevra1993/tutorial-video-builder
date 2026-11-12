@@ -1,6 +1,6 @@
 [project]
 name = "tutorial-video-builder"
-version = "1.2.2"
+version = "1.3.0"
 description = "Builder of the narrated tutorial videos of a repository, rebuilt from their storyboards, the code and configurations of the repository and its real runs"
 requires-python = ">=3.13,<3.14"
 dependencies = [

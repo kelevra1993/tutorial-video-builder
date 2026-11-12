@@ -15,7 +15,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from tutorial_builder.number_words import LINT_NUMBER_WORDS
-from tutorial_builder.storyboard_loading import (FACT_PATTERN, REPOSITORY_VALUE_PATTERN, TEXT_KEYS, WORDS_FORMAT,
+from tutorial_builder.storyboard_loading import (FACT_PATTERN, PERCENT_DECIMALS, PERCENT_FORMAT, PERCENT_LABEL_FORMAT,
+                                                 POINTS_FORMAT, REPOSITORY_VALUE_PATTERN, TEXT_KEYS, WORDS_FORMAT,
                                                  find_fact_value, find_repository_value)
 
 # Any placeholder of a text, removed before looking for numbers
@@ -310,7 +311,8 @@ def count_format_decimals(format_specification: Optional[str]) -> Optional[int]:
     """
     Gives the digits after the decimal point that a format of a placeholder writes, whatever the value: the precision
     of f, e and % (6 without one), the precision minus one of g and n and of a precision without type (the decimals of
-    a number between 1 and 10, 5 without precision), none for words and the integer and text types.
+    a number between 1 and 10, 5 without precision), none for words and the integer and text types, the two of the
+    percentages of the reports (percent, points, and percent_label at most).
 
     Args:
         format_specification (Optional[str]): The format of the placeholder.
@@ -322,6 +324,8 @@ def count_format_decimals(format_specification: Optional[str]) -> Optional[int]:
     specification = (format_specification or "").strip()
     if specification == WORDS_FORMAT:
         return 0
+    if specification in (PERCENT_FORMAT, PERCENT_LABEL_FORMAT, POINTS_FORMAT):
+        return PERCENT_DECIMALS
     match = FORMAT_SPECIFICATION_PATTERN.fullmatch(string=specification)
     if match is None:
         return None

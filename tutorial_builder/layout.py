@@ -40,6 +40,10 @@ VIEWPORT_TOP = CONTENT_TOP + CARD_PADDING
 VIEWPORT_WIDTH = CONTENT_WIDTH - 2 * CARD_PADDING
 VIEWPORT_HEIGHT = CONTENT_HEIGHT - 2 * CARD_PADDING
 
+# Unit word following a number that the caption lines keep with it: the sign of a percentage ("%", "%,", "%)") and
+# the points of a difference of two rates ("points", "points.")
+UNIT_WORD_PATTERN = re.compile(pattern=r"^(?:%|points\b)")
+
 # Colours of the frames: a dark ink blue close to black, chosen by the user on 2026-10-25, with a cyan accent
 BACKGROUND_COLOUR = (6, 10, 18)
 TITLE_BAR_COLOUR = (10, 15, 26)
@@ -129,7 +133,8 @@ def load_fonts() -> Dict[str, ImageFont.FreeTypeFont]:
 
 def wrap_words(text: str, font: ImageFont.FreeTypeFont, maximum_width: float) -> List[str]:
     """
-    Cuts a sentence into lines no wider than a width, word by word, for the captions of the narration and the recaps.
+    Cuts a sentence into lines no wider than a width, word by word, for the captions of the narration and the recaps, a
+    number and its unit ("94.03 %", "+0.52 points", written by the percent and points formats) staying on one line.
 
     Args:
         text (str): The sentence.
@@ -141,7 +146,7 @@ def wrap_words(text: str, font: ImageFont.FreeTypeFont, maximum_width: float) ->
     """
     lines = []
     current_line = ""
-    for word in text.split():
+    for word in group_unit_words(words=text.split()):
         candidate_line = word if not current_line else f"{current_line} {word}"
         if font.getlength(text=candidate_line) <= maximum_width or not current_line:
             current_line = candidate_line
@@ -151,6 +156,27 @@ def wrap_words(text: str, font: ImageFont.FreeTypeFont, maximum_width: float) ->
     if current_line:
         lines.append(current_line)
     return lines
+
+
+def group_unit_words(words: List[str]) -> List[str]:
+    """
+    Joins the unit of a percentage or of a difference in points to the number before it ("94.03" and "%" becoming
+    "94.03 %"), so that wrap_words never ends a caption line on the number and starts the next one with its unit.
+
+    Args:
+        words (List[str]): The words of a sentence, split at the spaces.
+
+    Returns:
+        List[str]: The words, every unit following a number joined to it with a space.
+    """
+    # A unit right after a number joins that number, every other word stays a word of its own
+    grouped_words: List[str] = []
+    for word in words:
+        if grouped_words and UNIT_WORD_PATTERN.match(string=word) and grouped_words[-1][-1:].isdigit():
+            grouped_words[-1] = f"{grouped_words[-1]} {word}"
+        else:
+            grouped_words.append(word)
+    return grouped_words
 
 
 def resolve_colour(colour: Any) -> Tuple[int, int, int]:
