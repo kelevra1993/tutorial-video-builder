@@ -401,6 +401,10 @@ uv run pytest
 ## Release Notes
 To know what moving the tag of a project to a version changes, read its entry.
 
+### 1.3.1
+- The diagram engine (`common/tutorial.js`) loads every font face of the page before it builds a scene. Chrome fetches a web font only once a text needs it, so the lengths read when a scene was built and on its first frame were those of the fallback font: in the previews, the underlines of the segments of a `text` element highlighted with the first sentence (the tokens of a run name) sat several characters left of their tokens, and the legend swatches of `grouped_bars` stood at uneven distances from their names in the previews and the videos.
+- On moving to 1.3.1, every HTML scene is drawn again, the engine being part of its fingerprint (`--check-drift` gives "animation engine or Chrome changed"); only the legends of `grouped_bars` and, on the first frame, the underlines of segments look different.
+
 ### 1.3.0
 - The `percent`, `percent_label` and `points` formats write the rates of the runs as research reports do: `{{series.accuracy:percent}}` gives "94.03 %", `{{config:<file>#<Key.path>:percent_label}}` of a target precision 0.99 gives "99 %", `{{series.gain:points}}` gives "+0.52 points". The rounding lint counts two decimals for them. A value outside the range of a rate stops the build.
 - The caption and recap lines keep a number with the `%` or `points` after it on one line.

@@ -961,10 +961,23 @@
         return sizes;
     }
 
-    /* Builds the scene once: the glow filter, the card, then every element in the order of the storyboard (later ones
-     * on top) with its stagger delay, then the custom parts of the page. */
-    async function setupScene(scene, timing) {
+    /* Loads every font face of the stylesheets of the page (the Inter and Hack faces of tutorial.css, and those a page
+     * declares) before the scene is built. Chrome fetches a web font only once a text laid out needs it, so
+     * document.fonts.ready alone resolves at once on a page still without text, and the lengths measured while the
+     * font loads (the underlines of the segments of a text, the legend of grouped bars, the labels a page measures)
+     * are those of the fallback font, while the screenshot, which waits for the fonts, draws the text in the right
+     * one. */
+    async function loadPageFonts() {
+        await Promise.all([...document.fonts].map((fontFace) => fontFace.load().catch((error) => {
+            throw new Error(`Cannot load the font ${fontFace.family} (weight ${fontFace.weight}): ${error.message}`);
+        })));
         await document.fonts.ready;
+    }
+
+    /* Builds the scene once, its fonts loaded first: the glow filter, the card, then every element in the order of
+     * the storyboard (later ones on top) with its stagger delay, then the custom parts of the page. */
+    async function setupScene(scene, timing) {
+        await loadPageFonts();
         engine.scene = scene;
         engine.timing = timing;
         engine.root = document.getElementById("scene");
