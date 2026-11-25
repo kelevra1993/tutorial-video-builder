@@ -128,7 +128,10 @@ def render_scene_content(series_label: str, scene: Dict[str, Any], fonts: Dict[s
     if scene["kind"] in ("yaml", "code"):
         return render_code_scene(series_label=series_label, scene=scene, fonts=fonts,
                                  active_sentence_index=active_sentence_index)
-    renderers = {"title_card": render_title_card, "text_panel": render_text_panel, "summary": render_summary}
+    if scene["kind"] == "summary":
+        return render_summary(series_label=series_label, scene=scene, fonts=fonts,
+                              active_sentence_index=active_sentence_index)
+    renderers = {"title_card": render_title_card, "text_panel": render_text_panel}
     if scene["kind"] not in renderers:
         raise ValueError(f"The scene kind {scene['kind']!r} is not drawn by render_scene_content.")
     return renderers[scene["kind"]](series_label=series_label, scene=scene, fonts=fonts)

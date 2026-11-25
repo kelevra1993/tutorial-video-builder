@@ -70,7 +70,7 @@ scenes:
   - kind: summary
     title: "Recap"
     items:
-      - {text: "Four scenes."}
+      - {text: "Four scenes.", sentences: [0]}
     narration:
       - "That is all."
 """

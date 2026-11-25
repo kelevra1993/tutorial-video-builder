@@ -3,8 +3,9 @@ Renderers of the scenes of the tutorial videos drawn in Python with Pillow, ever
 without its caption: the title card opening a chapter, a figure or screenshot of a real run seen through a camera that
 zooms from one part to the next (views), with curves uncovered while they are explained (reveals) and parts outlined
 (highlights), a panel of text columns, an excerpt of a configuration or of the code read from the repository with the
-lines being explained highlighted, a terminal typing the commands, and the recap closing a chapter. The diagrams and
-animations are HTML scenes captured by animation_rendering.py; frame_generation.py calls both.
+lines being explained highlighted, a terminal typing the commands, and the recap closing a chapter with the point being
+restated highlighted. The diagrams and animations are HTML scenes captured by animation_rendering.py;
+frame_generation.py calls both.
 """
 
 import functools
@@ -541,15 +542,21 @@ def render_terminal_frame(background: Image.Image, scene: Dict[str, Any], fonts:
     return frame
 
 
-def render_summary(series_label: str, scene: Dict[str, Any], fonts: Dict[str, ImageFont.FreeTypeFont]) -> Image.Image:
+def render_summary(series_label: str, scene: Dict[str, Any], fonts: Dict[str, ImageFont.FreeTypeFont],
+                   active_sentence_index: int) -> Image.Image:
     """
     Draws the recap closing a chapter on a card: the numbered points, each after a numbered accent disc, a command or a
-    file in the monospace font, a long point wrapped on two lines.
+    file in the monospace font, a long point wrapped on two lines. While a sentence restating a point is spoken, that
+    point gets the band and accent mark of a highlighted line of an excerpt and the other points are dimmed, so that
+    the viewer follows the narration down the card instead of pausing to read it; before the first sentence and while a
+    sentence restating no point is spoken (the next chapter announced), every point is drawn plainly.
 
     Args:
         series_label (str): The series and chapter of the video.
-        scene (Dict[str, Any]): The recap scene, with its items (text and optional monospace flag), 7 at most.
+        scene (Dict[str, Any]): The recap scene, with its items (text, sentences restating it, optional monospace
+            flag), 7 at most, checked by check_summary_items of storyboard_loading.py.
         fonts (Dict[str, ImageFont.FreeTypeFont]): The fonts of load_fonts.
+        active_sentence_index (int): The sentence of the scene being spoken, or last spoken, -1 before the first one.
 
     Returns:
         Image.Image: The frame of the scene, without caption.
@@ -559,23 +566,39 @@ def render_summary(series_label: str, scene: Dict[str, Any], fonts: Dict[str, Im
     draw = ImageDraw.Draw(im=frame)
     draw_card(draw=draw, box=(CONTENT_MARGIN, CONTENT_TOP, VIDEO_WIDTH - CONTENT_MARGIN, CONTENT_BOTTOM))
 
+    # Point restated by the sentence being spoken, None before the first sentence or for a sentence restating none
+    active_item_index = next((item_index for item_index, item in enumerate(scene["items"])
+                              if active_sentence_index in item["sentences"]), None)
+
     # Every point on its row, after its numbered disc, wrapped to the width of the card
     row_spacing = (CONTENT_BOTTOM - CONTENT_TOP) / (len(scene["items"]) + 1)
     disc_centre_x = CONTENT_MARGIN + 90
     text_left = disc_centre_x + 70
     for item_index, item in enumerate(scene["items"]):
         row_centre_y = round(CONTENT_TOP + row_spacing * (item_index + 1))
+        is_dimmed = active_item_index is not None and item_index != active_item_index
+
+        # Band and accent mark of the point being restated, over the height of its row
+        if item_index == active_item_index:
+            band_top = row_centre_y - row_spacing / 2 + HIGHLIGHT_MARGIN
+            band_bottom = row_centre_y + row_spacing / 2 - HIGHLIGHT_MARGIN
+            draw.rectangle(xy=(CONTENT_MARGIN + 2, band_top, VIDEO_WIDTH - CONTENT_MARGIN - 2, band_bottom),
+                           fill=HIGHLIGHT_COLOUR)
+            draw.rectangle(xy=(CONTENT_MARGIN + 2, band_top, CONTENT_MARGIN + 10, band_bottom), fill=ACCENT_COLOUR)
+
+        # Numbered disc and text of the point, dimmed while another point is restated
         draw.ellipse(xy=(disc_centre_x - 32, row_centre_y - 32, disc_centre_x + 32, row_centre_y + 32),
-                     fill=ACCENT_COLOUR)
-        draw.text(xy=(disc_centre_x, row_centre_y), text=str(item_index + 1), fill=BACKGROUND_COLOUR,
-                  font=fonts["summary_number"], anchor="mm")
+                     fill=CARD_BORDER_COLOUR if is_dimmed else ACCENT_COLOUR)
+        draw.text(xy=(disc_centre_x, row_centre_y), text=str(item_index + 1),
+                  fill=DIM_TEXT_COLOUR if is_dimmed else BACKGROUND_COLOUR, font=fonts["summary_number"], anchor="mm")
         item_font = fonts["summary_monospace"] if item.get("monospace", False) else fonts["summary_text"]
         item_lines = wrap_words(text=item["text"], font=item_font,
                                 maximum_width=VIDEO_WIDTH - CONTENT_MARGIN - 60 - text_left)
         line_height = item_font.size + 10
         for line_index, item_line in enumerate(item_lines):
             line_centre_y = row_centre_y + (line_index - (len(item_lines) - 1) / 2) * line_height
-            draw.text(xy=(text_left, line_centre_y), text=item_line, fill=TEXT_COLOUR, font=item_font, anchor="lm")
+            draw.text(xy=(text_left, line_centre_y), text=item_line,
+                      fill=DIM_TEXT_COLOUR if is_dimmed else TEXT_COLOUR, font=item_font, anchor="lm")
     return frame
 
 

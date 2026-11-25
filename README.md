@@ -261,7 +261,21 @@ Every scene has a `kind`, a `title` (but the title card), a `narration`, an opti
 | `image` | `image`, optional `views`, `highlights`, `crop_box`, `overlay` with `reveals` | A figure, a camera moving between its views |
 | `text_panel` | `columns` (`heading`, `lines`, optional `syntax`), optional `footnote`, `font_size` (26 by default) | Columns of monospace text |
 | `html` | `page` (`diagram`, or a page of the animations folder of the project), `elements`, optional `data` | SVG diagram or animation captured from Chrome |
-| `summary` | `items` (`text`, optional `monospace`), 7 at most | Recap of the chapter |
+| `summary` | `items` (`text`, `sentences`, optional `monospace`), 7 at most | Recap of the chapter, the point being restated highlighted |
+
+So that the viewer of a recap is never left wondering whether to pause and read a card the voice skips, a recap restates every point it shows. Every point names in `sentences` the sentences of the narration restating it (counted from 0, like the highlights), usually one short sentence saying the point again in plain words and why it matters; a sentence restates one point at most, and the points are restated in the order of the card. A sentence named by no point, such as the one announcing the next chapter, is free. While a sentence restating a point is spoken, that point gets the band and accent mark of a highlighted excerpt line and the other points are dimmed; before the first sentence and during a free sentence every point is drawn plainly. A point without `sentences`, a sentence outside the narration or restating two points, points restated out of order, an unknown key of a point and more than 7 points stop the build (`check_summary_items` of `storyboard_loading.py`), so the reference check lists them.
+
+```yaml
+- kind: summary
+  title: "Recap"
+  items:
+    - {text: "One configuration file defines a run", sentences: [0]}
+    - {text: "configuration.yaml: the task first, then its sections", monospace: true, sentences: [1]}
+  narration:
+    - "To recap: one configuration file holds every setting of a run, so runs differ only by their files."
+    - "Its task comes first, since the task decides which of the sections below it are read."
+    - "The next chapter follows the data from the disk to the batch."
+```
 
 The `source` of an excerpt is a file with:
 - `keys`: dotted YAML keys (`Optimization.learning_rate_schedule`), every block shown under its parent keys, `...` where lines are skipped, `comments: false` to leave the comments and the blank lines between them out;
@@ -316,6 +330,7 @@ it was trained (configuration and every change), so that another machine can tra
 If you are writing or editing sentences, these rules keep the narration readable, true and well spoken:
 - Write for an engineer with years of experience in the field: the repository specifics, the defaults and their measured effects, the pitfalls and where the code is; no textbook explanation.
 - One idea per sentence, short enough for three caption lines; the caption follows the sentence being spoken.
+- Close a chapter with a recap that restates every point of its card, one short sentence per point in the order of the card, saying the point again in plain words and why it matters, then a sentence announcing the next chapter; every point names its sentence in `sentences` ([Scene Reference](#scene-reference)), and the build stops on a point left without one.
 - Frame a few sentences of every chapter as a situation the viewer might meet, so that the narration does not only state facts: "Suppose you want to...", "Say you need to...", "Imagine that...", "Picture a data set where...", "Should you need to...", "Faced with...", "If, for instance, you...". Two to four per chapter, never the same opener twice in a chapter; the facts of the sentence stay those of the code. The situations use the synthetic data shown on screen most of the time, sometimes everyday examples (cats, dogs, parcels on a shelf), never the data of a particular company.
 - Show the real thing: excerpts read from the repository, real runs, real outputs. Never invented console output or numbers.
 - Name the function or the file, never an identifier that gets dropped (bug-list numbers, audit items, commit hashes): the sentence would become false with it.
@@ -400,6 +415,11 @@ uv run pytest
 
 ## Release Notes
 To know what moving the tag of a project to a version changes, read its entry.
+
+### 1.4.0
+- A recap restates every point of its card: every point of a `summary` scene names in `sentences` the sentences of the narration restating it, a sentence restates one point at most, and the points are restated in the order of the card, the other sentences (the next chapter announced) being free; a point without `sentences`, out of order or sharing a sentence, an unknown key of a point and more than 7 points stop the build and are listed by the reference check (`check_summary_items`). Before, a recap could read one sentence over a card of six points, leaving the viewer wondering whether to pause and read them.
+- The point being restated is highlighted with the band and accent mark of a highlighted excerpt line and the other points are dimmed (`render_summary`), so that the eye follows the voice down the card.
+- On moving to 1.4.0, a project whose recaps name no sentences fails its reference check until every point names its sentences, and every scene is drawn again, the drawing code being part of its fingerprint (`--check-drift` gives "drawing code, fonts or libraries changed"); only the recaps look different.
 
 ### 1.3.1
 - The diagram engine (`common/tutorial.js`) loads every font face of the page before it builds a scene. Chrome fetches a web font only once a text needs it, so the lengths read when a scene was built and on its first frame were those of the fallback font: in the previews, the underlines of the segments of a `text` element highlighted with the first sentence (the tokens of a run name) sat several characters left of their tokens, and the legend swatches of `grouped_bars` stood at uneven distances from their names in the previews and the videos.

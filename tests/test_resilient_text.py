@@ -276,12 +276,13 @@ def test_reference_check_resolves_repository_values_without_figures(tmp_path: Pa
     """
     settings = create_test_settings(temporary_folder=tmp_path)
     configuration_placeholder = "{{config:configurations/configuration.yaml#Experiment.batch_size:words}}"
-    scenes = [{"kind": "summary", "title": "Recap", "items": [{"text": f"Batches of {configuration_placeholder}"}],
+    scenes = [{"kind": "summary", "title": "Recap",
+               "items": [{"text": f"Batches of {configuration_placeholder}", "sentences": [0]}],
                "narration": [f"Batches of {configuration_placeholder} at {{{{runs.accuracy:.1%}}}}."]}]
     storyboard_path = write_storyboard(folder=tmp_path, scenes=scenes, extra_keys={"figures": ["runs"]})
     storyboard = load_storyboard(storyboard_path=storyboard_path, settings=settings, figures_required=False)
     assert storyboard["scenes"][0]["narration"] == ["Batches of sixty-four at {{runs.accuracy:.1%}}."]
-    assert storyboard["scenes"][0]["items"] == [{"text": "Batches of sixty-four"}]
+    assert storyboard["scenes"][0]["items"] == [{"text": "Batches of sixty-four", "sentences": [0]}]
     assert check_storyboard_references(storyboard_paths=[storyboard_path], settings=settings) == []
 
     # A key that no longer exists in the configuration

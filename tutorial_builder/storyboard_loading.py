@@ -60,6 +60,13 @@ STORYBOARD_OPTIONAL_KEYS = ["figures", "references", "literal_numbers"]
 # a YAML or JSON excerpt), and when it shows
 EXCERPT_HIGHLIGHT_KEYS = ["match", "key", "sentences", "always", "first_only"]
 
+# Keys of a point of a recap (a summary scene): its text, the sentences of the narration restating it (counted from 0),
+# and whether it is a command or a file drawn in the monospace font
+SUMMARY_ITEM_KEYS = ["text", "sentences", "monospace"]
+
+# Most points of a recap, so that every point keeps its own row of the card
+MAXIMUM_SUMMARY_ITEMS = 7
+
 # Placeholders of the facts of the runs in the texts: {{series.name}} or {{series.name:format}}, the name followed by
 # indices to take one item of a list fact ({{series.panel_boxes[2]}}, {{series.matrix[1][0]:.2f}})
 FACT_PATTERN = re.compile(pattern=r"\{\{\s*([A-Za-z_]\w*)\.([A-Za-z_][\w.]*)((?:\[\d+\])*)\s*(?::([^}]*))?\}\}")
@@ -889,6 +896,68 @@ def check_scene_keys(scene: Dict[str, Any], context: str) -> None:
     check_lint_keys(owner=scene, context=context)
 
 
+def check_summary_items(scene: Dict[str, Any], context: str) -> None:
+    """
+    Checks the points of a recap (a summary scene) against its narration, so that the recap closing a chapter restates
+    every point it shows rather than reading one sentence over a card of six points, which leaves the viewer wondering
+    whether to pause and read: every point names in sentences the sentences of the narration restating it, a sentence
+    restates one point at most, and the points are restated in the order of the card. The sentences named by no point
+    (such as the one announcing the next chapter) are free. render_summary of scene_rendering.py highlights every point
+    while its sentences are spoken.
+
+    Args:
+        scene (Dict[str, Any]): The summary scene as written in the storyboard, its narration a non-empty list.
+        context (str): Where the scene is, for the error message.
+
+    Raises:
+        ValueError: If the points are not a list of 1 to MAXIMUM_SUMMARY_ITEMS mappings, a point has an unknown key, no
+            text, a monospace flag that is not a boolean or no sentence, a sentence is outside the narration or
+            restates two points, or the points are not restated in the order of the card.
+    """
+    items = scene["items"]
+    if not isinstance(items, list) or not 1 <= len(items) <= MAXIMUM_SUMMARY_ITEMS:
+        raise ValueError(f"{context}: a recap holds a list of 1 to {MAXIMUM_SUMMARY_ITEMS} points, not {items!r}.")
+    sentence_count = len(scene["narration"])
+    restated_item_by_sentence = {}
+    last_sentence_of_previous_item = -1
+
+    # Every point checked in the order of the card, its sentences after those of the point above it
+    for item_index, item in enumerate(items):
+        item_context = f"{context}, point {item_index + 1}"
+        if not isinstance(item, dict):
+            raise ValueError(f"{item_context}: a point is a mapping of keys {SUMMARY_ITEM_KEYS}, not {item!r}.")
+        unknown_keys = [key for key in item if key not in SUMMARY_ITEM_KEYS]
+        if unknown_keys:
+            described_keys = describe_unknown_keys(unknown_keys=unknown_keys, known_keys=SUMMARY_ITEM_KEYS)
+            raise ValueError(f"{item_context}: unknown keys {described_keys}, expected keys among {SUMMARY_ITEM_KEYS}.")
+        if not isinstance(item.get("text"), str) or not item["text"].strip():
+            raise ValueError(f"{item_context}: missing or empty text.")
+        if "monospace" in item and not isinstance(item["monospace"], bool):
+            raise ValueError(f"{item_context}: monospace is true or false, not {item['monospace']!r}.")
+
+        # The sentences restating the point: a non-empty list of sentence indices of the narration
+        sentences = item.get("sentences")
+        if not isinstance(sentences, list) or not sentences or any(
+                isinstance(sentence_index, bool) or not isinstance(sentence_index, int) for sentence_index in sentences):
+            raise ValueError(f"{item_context} ({item['text']!r}): sentences lists the sentences of the narration "
+                             f"restating this point, counted from 0 (such as sentences: [{item_index}]), since a recap "
+                             f"restates every point it shows; not {sentences!r}.")
+        for sentence_index in sentences:
+            if not 0 <= sentence_index < sentence_count:
+                raise ValueError(f"{item_context}: sentence {sentence_index} is outside the {sentence_count} sentences "
+                                 f"of the narration, counted from 0.")
+            if sentence_index in restated_item_by_sentence:
+                raise ValueError(f"{item_context}: sentence {sentence_index} already restates point "
+                                 f"{restated_item_by_sentence[sentence_index] + 1}; give every point a sentence of its "
+                                 f"own.")
+            restated_item_by_sentence[sentence_index] = item_index
+        if min(sentences) < last_sentence_of_previous_item:
+            raise ValueError(f"{item_context}: sentence {min(sentences)} comes before sentence "
+                             f"{last_sentence_of_previous_item} of point {item_index}; restate the points in the order "
+                             f"of the card.")
+        last_sentence_of_previous_item = max(sentences)
+
+
 def check_storyboard_keys(storyboard: Dict[str, Any], storyboard_path: Path) -> None:
     """
     Checks the top-level keys of a storyboard: every required key present, and no unknown key, so that a misspelt
@@ -931,8 +1000,9 @@ def load_storyboard(storyboard_path: Path, settings: BuildSettings, figures_requ
         Dict[str, Any]: The storyboard ready to render.
 
     Raises:
-        ValueError: If a key is missing or unknown, a scene kind is unknown, a scene has no narration, or a value of
-            the repository named by a placeholder is missing.
+        ValueError: If a key is missing or unknown, a scene kind is unknown, a scene has no narration, a point of a
+            recap is not restated by sentences of its own in the order of the card, or a value of the repository named
+            by a placeholder is missing.
         FileNotFoundError: If an image or an HTML page is missing.
     """
     storyboard = yaml.safe_load(storyboard_path.read_text(encoding="utf-8"))
@@ -956,6 +1026,10 @@ def load_storyboard(storyboard_path: Path, settings: BuildSettings, figures_requ
         if missing_keys:
             raise ValueError(f"{context}: missing or empty keys {missing_keys}.")
         check_scene_keys(scene=scene, context=context)
+
+        # Points of a recap, every one restated by sentences of its own, in the order of the card
+        if scene["kind"] == "summary":
+            check_summary_items(scene=scene, context=context)
         for key in list(scene):
             if key in TEXT_KEYS or key in ("elements", "data", "views", "highlights", "reveals"):
                 scene[key] = fill_facts(value=scene[key], facts=facts, context=context,

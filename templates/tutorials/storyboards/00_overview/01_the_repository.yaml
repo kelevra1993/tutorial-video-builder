@@ -33,9 +33,14 @@ scenes:
     narration:
       - "Every run starts from one configuration file, its task first."
 
+  # A recap restates every point of its card, in order: each point names the sentence restating it (counted from 0),
+  # highlighted while it is spoken; a sentence named by no point, such as the next chapter, is free
   - kind: summary
     title: "Recap"
     items:
-      - {text: "One configuration file defines a run"}
+      - {text: "One configuration file defines a run", sentences: [0]}
+      - {text: "Its task comes first", sentences: [1]}
     narration:
-      - "To recap: one configuration file defines a run."
+      - "To recap: one configuration file holds every setting of a run, so runs differ only by their files."
+      - "Its task comes first, since the task decides which of the sections below it are read."
+      - "The next chapter follows a first run from its launch to its results."

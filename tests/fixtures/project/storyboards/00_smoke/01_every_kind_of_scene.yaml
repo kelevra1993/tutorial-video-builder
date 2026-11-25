@@ -103,7 +103,8 @@ scenes:
   - kind: summary
     title: "Recap"
     items:
-      - {text: "Every kind of scene is drawn."}
-      - {text: "build-tutorials --series smoke", monospace: true}
+      - {text: "Every kind of scene is drawn.", sentences: [0]}
+      - {text: "build-tutorials --series smoke", monospace: true, sentences: [1]}
     narration:
       - "That is every kind of scene."
+      - "This command builds the smoke series."

@@ -48,7 +48,7 @@ def test_previews_of_every_scene_kind(tmp_path: Path) -> None:
                                      chrome_executable=None, thread_count=None)
     result = render_storyboard_previews(storyboard_path=SMOKE_STORYBOARD_PATH, settings=settings,
                                         preview_folder=tmp_path / "previews")
-    assert len(result["previews"]) == 14
+    assert len(result["previews"]) == 15
     assert len(result["contact_sheets"]) == 1
     assert result["problems"] == []
     with Image.open(fp=result["previews"][0]) as first_preview:
